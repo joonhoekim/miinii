@@ -26,20 +26,29 @@ extension HeatPolicy {
 final class FanClient {
     private(set) var level: Level?
     private(set) var available = false
-    private let fans = SMC().map(SMCFans.init)
+    private let fans: SMCFans?
+    private let defaults: UserDefaults
+    private let ask: (String) -> [String]?
     private var timer: Timer?
     private var note: String?
 
+    init(fans: SMCFans? = SMC().map(SMCFans.init), defaults: UserDefaults = .standard,
+         ask: @escaping (String) -> [String]? = { Wire.ask($0) }) {
+        self.fans = fans
+        self.defaults = defaults
+        self.ask = ask
+    }
+
     /// Kept across launches, unlike the level.
     var policy: HeatPolicy {
-        get { UserDefaults.standard.string(forKey: "fanHeat").flatMap(HeatPolicy.init) ?? .boost }
+        get { defaults.string(forKey: "fanHeat").flatMap(HeatPolicy.init) ?? .boost }
         set {
-            UserDefaults.standard.set(newValue.rawValue, forKey: "fanHeat")
+            defaults.set(newValue.rawValue, forKey: "fanHeat")
             if let level { take(request(level)) }
         }
     }
 
-    private func request(_ level: Level) -> [String]? { Wire.ask("set \(level.rawValue) \(policy.rawValue)") }
+    private func request(_ level: Level) -> [String]? { ask("set \(level.rawValue) \(policy.rawValue)") }
 
     func speeds() -> String? {
         guard let fans, fans.fans > 0 else { return nil }
@@ -50,7 +59,7 @@ final class FanClient {
 
     /// What to say above the choices, if anything.
     func refresh() -> String? {
-        let reply = Wire.ask("status")
+        let reply = ask("status")
         available = reply != nil
         guard let reply else { return nil }
         if level != nil { take(reply) }
@@ -65,7 +74,7 @@ final class FanClient {
         level = new
         timer?.invalidate()
         timer = nil
-        guard let new else { _ = Wire.ask("auto"); return }
+        guard let new else { _ = ask("auto"); return }
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.renew() }
         }
@@ -75,7 +84,7 @@ final class FanClient {
         take(request(new))
     }
 
-    private func renew() { take(Wire.ask("renew")) }
+    func renew() { take(ask("renew")) }
 
     private func take(_ reply: [String]?) {
         guard let level else { return }

@@ -7,8 +7,10 @@ public protocol FanHardware: AnyObject {
     func range(_ fan: Int) -> ClosedRange<Double>?
     func target(_ fan: Int) -> Double?
     func setTarget(_ fan: Int, _ rpm: Double) -> Bool
-    /// Whether macOS has given up the fans; nil where the chip has no such switch. It also stops
-    /// managing the temperature while this is on.
+    /// Whether the chip has the switch that makes macOS give up the fans, and with them managing the
+    /// temperature.
+    var hasSwitch: Bool { get }
+    /// nil where it cannot be read, which is not the same as having none.
     var unlocked: Bool? { get }
     func setUnlocked(_ on: Bool) -> Bool
     var temperature: Double? { get }
@@ -75,6 +77,7 @@ public final class Controller {
     private var latched = false
     private var policy = HeatPolicy.release
     private var calmSince: Double?
+    private var asleep = false
     /// The fans are all the way up for the heat, above the level asked for.
     public private(set) var boosted = false
 
@@ -102,11 +105,12 @@ public final class Controller {
             writeTargets(level)
         case .taking: state = .taking(level)
         case .auto:
+            guard !asleep else { return reason = .sleep }
             if latched, let t = hardware.temperature, t < Self.cooled { latched = false }
             guard !latched else { return reason = .hot }
             guard hardware.temperature.map({ $0 < limit }) == true else { return reason = .hot }
             let held = (0..<hardware.fans).contains { hardware.mode($0) == 1 }
-            guard !held, hardware.unlocked != true else { return reason = .busy }
+            guard !held, !hardware.hasSwitch || hardware.unlocked == false else { return reason = .busy }
             // On disk before anything is written to the SMC.
             guard hardware.fans > 0, marker.set() else { return reason = .failed }
             reason = nil
@@ -129,6 +133,11 @@ public final class Controller {
         state = .releasing
         stepRelease()
     }
+
+    /// Until `woke`, as a request could otherwise take the fans again before the machine sleeps.
+    public func willSleep() { asleep = true }
+
+    public func woke() { asleep = false }
 
     public func tick(at now: Double) {
         if state == .auto { return }
@@ -166,7 +175,7 @@ public final class Controller {
         for fan in 0..<hardware.fans where hardware.mode(fan) != 1 {
             guard hardware.setMode(fan, 1), hardware.mode(fan) == 1 else {
                 // macOS lets go some seconds after the switch is on.
-                if hardware.unlocked == false { _ = hardware.setUnlocked(true) }
+                if hardware.hasSwitch, hardware.unlocked == false { _ = hardware.setUnlocked(true) }
                 return
             }
         }
@@ -206,8 +215,10 @@ public final class Controller {
             let mode = hardware.mode(fan)
             if mode == nil || mode == 1 { done = false }
         }
-        if hardware.unlocked == true { _ = hardware.setUnlocked(false) }
-        if hardware.unlocked == true { done = false }
+        if hardware.hasSwitch, hardware.unlocked != false {
+            _ = hardware.setUnlocked(false)
+            if hardware.unlocked != false { done = false }
+        }
         if done {
             marker.clear()
             boosted = false

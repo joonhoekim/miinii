@@ -21,7 +21,7 @@ struct Sample {
     }
 }
 
-struct Traffic { var received: UInt64; var sent: UInt64 }
+struct Traffic: Equatable { var received: UInt64; var sent: UInt64 }
 
 /// Interface counters wrap at 32 bits on some systems.
 func counterDelta(_ old: UInt64, _ new: UInt64) -> UInt64 {
@@ -29,6 +29,52 @@ func counterDelta(_ old: UInt64, _ new: UInt64) -> UInt64 {
     let wrap: UInt64 = 1 << 32
     // Only a counter that was near the top has wrapped; else the interface was reset.
     return old < wrap && old > wrap / 2 ? wrap - old + new : 0
+}
+
+/// Processor time, in counters that wrap.
+struct Ticks {
+    var busy: UInt32
+    var total: UInt32
+
+    func percent(since last: Ticks) -> Double? {
+        let spent = total &- last.total
+        return spent > 0 ? min(100, Double(busy &- last.busy) / Double(spent) * 100) : nil
+    }
+}
+
+func usedPages(internal: UInt32, purgeable: UInt32, wired: UInt32, compressed: UInt32) -> UInt64 {
+    UInt64(`internal` - min(purgeable, `internal`)) + UInt64(wired) + UInt64(compressed)
+}
+
+/// Bytes since `last`: an interface that has just come up counts from its first reading.
+func traffic(_ counters: [String: Traffic], since last: [String: Traffic]) -> Traffic {
+    counters.reduce(into: Traffic(received: 0, sent: 0)) { sum, entry in
+        guard let old = last[entry.key] else { return }
+        sum.received += counterDelta(old.received, entry.value.received)
+        sum.sent += counterDelta(old.sent, entry.value.sent)
+    }
+}
+
+/// The counters in what NET_RT_IFLIST2 gives. Physical interfaces only: what a VPN or a bridge
+/// carries passes through one of these too.
+func interfaceCounters(_ raw: UnsafeRawBufferPointer, name: (UInt16) -> String) -> [String: Traffic] {
+    var found: [String: Traffic] = [:]
+    var at = 0
+    while at + MemoryLayout<if_msghdr>.size <= raw.count {
+        let header = raw.loadUnaligned(fromByteOffset: at, as: if_msghdr.self)
+        let length = Int(header.ifm_msglen)
+        guard length > 0 else { break }
+        if Int32(header.ifm_type) == RTM_IFINFO2, length >= MemoryLayout<if_msghdr2>.size,
+           at + MemoryLayout<if_msghdr2>.size <= raw.count {
+            let message = raw.loadUnaligned(fromByteOffset: at, as: if_msghdr2.self)
+            let name = name(message.ifm_index)
+            if name.hasPrefix("en") {
+                found[name] = Traffic(received: message.ifm_data.ifi_ibytes, sent: message.ifm_data.ifi_obytes)
+            }
+        }
+        at += length
+    }
+    return found
 }
 
 final class Sampler {
@@ -39,7 +85,7 @@ final class Sampler {
     private let host = mach_host_self()
     private let smc = SMC()
     private let clock = ContinuousClock()
-    private var ticks: (busy: UInt32, total: UInt32)?
+    private var ticks: Ticks?
     private var traffic: (at: ContinuousClock.Instant, counters: [String: Traffic])?
     private var diskAt: ContinuousClock.Instant?
     private var disk: (free: UInt64, total: UInt64) = (0, 0)
@@ -66,11 +112,9 @@ final class Sampler {
         guard result == KERN_SUCCESS else { return nil }
         let (user, system, idle, nice) = info.cpu_ticks
         let busy = user &+ system &+ nice
-        let now = (busy: busy, total: busy &+ idle)
+        let now = Ticks(busy: busy, total: busy &+ idle)
         defer { ticks = now }
-        guard let last = ticks else { return nil }
-        let total = now.total &- last.total
-        return total > 0 ? min(100, Double(now.busy &- last.busy) / Double(total) * 100) : nil
+        return ticks.flatMap { now.percent(since: $0) }
     }
 
     /// App memory, wired and compressed, as Activity Monitor's "Memory Used".
@@ -83,8 +127,8 @@ final class Sampler {
             }
         }
         guard result == KERN_SUCCESS else { return 0 }
-        let app = UInt64(info.internal_page_count) - min(UInt64(info.purgeable_count), UInt64(info.internal_page_count))
-        return (app + UInt64(info.wire_count) + UInt64(info.compressor_page_count)) * UInt64(getpagesize())
+        return usedPages(internal: info.internal_page_count, purgeable: info.purgeable_count,
+                         wired: info.wire_count, compressed: info.compressor_page_count) * UInt64(getpagesize())
     }
 
     private func diskSpace() -> (UInt64, UInt64) {
@@ -107,16 +151,10 @@ final class Sampler {
         guard let last = traffic else { return nil }
         let seconds = (now - last.at) / .seconds(1)
         guard seconds > 0 else { return nil }
-        var down: UInt64 = 0, up: UInt64 = 0
-        for (name, new) in counters {
-            guard let old = last.counters[name] else { continue }
-            down += counterDelta(old.received, new.received)
-            up += counterDelta(old.sent, new.sent)
-        }
-        return (Double(down) / seconds, Double(up) / seconds)
+        let moved = MiiniiUI.traffic(counters, since: last.counters)
+        return (Double(moved.received) / seconds, Double(moved.sent) / seconds)
     }
 
-    /// Physical interfaces only: what a VPN or a bridge carries passes through one of these too.
     private func counters() -> [String: Traffic] {
         var mib: [Int32] = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
         var length = 0
@@ -124,24 +162,7 @@ final class Sampler {
         length += length / 4  // the list may grow between the two calls
         var buffer = [UInt8](repeating: 0, count: length)
         guard sysctl(&mib, 6, &buffer, &length, nil, 0) == 0 else { return [:] }
-        var found: [String: Traffic] = [:]
-        buffer.withUnsafeBytes { raw in
-            var at = 0
-            while at + MemoryLayout<if_msghdr>.size <= length {
-                let header = raw.loadUnaligned(fromByteOffset: at, as: if_msghdr.self)
-                if header.ifm_msglen == 0 { break }
-                if Int32(header.ifm_type) == RTM_IFINFO2, at + MemoryLayout<if_msghdr2>.size <= length {
-                    let message = raw.loadUnaligned(fromByteOffset: at, as: if_msghdr2.self)
-                    let name = name(of: message.ifm_index)
-                    if name.hasPrefix("en") {
-                        found[name] = Traffic(
-                            received: message.ifm_data.ifi_ibytes, sent: message.ifm_data.ifi_obytes)
-                    }
-                }
-                at += Int(header.ifm_msglen)
-            }
-        }
-        return found
+        return buffer[..<length].withUnsafeBytes { interfaceCounters($0, name: name(of:)) }
     }
 
     private func name(of index: UInt16) -> String {

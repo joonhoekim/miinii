@@ -7,20 +7,30 @@ final class HelperInstaller {
     enum State { case missing, outdated, current }
 
     nonisolated static let directory = "/Library/PrivilegedHelperTools"
-    private static let label = "io.github.joonhoekim.miinii-fand"
-    private static let installed = "\(directory)/\(label)"
-    private static let plist = "/Library/LaunchDaemons/\(label).plist"
+    nonisolated private static let label = "io.github.joonhoekim.miinii-fand"
 
     private(set) var busy = false
-    private let helper = Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/miinii-fand")
-    private let script = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources/fand-root.sh")
+    private let helper: URL
+    private let script: URL
+    private let installed: String
+    private let plist: String
+    private let tool: URL
+
+    init(bundle: URL = Bundle.main.bundleURL, installed: String = "\(directory)/\(label)",
+         plist: String = "/Library/LaunchDaemons/\(label).plist", tool: URL = URL(fileURLWithPath: "/usr/bin/osascript")) {
+        helper = bundle.appendingPathComponent("Contents/Helpers/miinii-fand")
+        script = bundle.appendingPathComponent("Contents/Resources/fand-root.sh")
+        self.installed = installed
+        self.plist = plist
+        self.tool = tool
+    }
 
     /// nil where there is nothing to install from, as outside an app bundle.
     var state: State? {
         let files = FileManager.default
         guard files.fileExists(atPath: helper.path), files.fileExists(atPath: script.path) else { return nil }
-        guard files.fileExists(atPath: Self.installed), files.fileExists(atPath: Self.plist) else { return .missing }
-        return files.contentsEqual(atPath: helper.path, andPath: Self.installed) ? .current : .outdated
+        guard files.fileExists(atPath: installed), files.fileExists(atPath: plist) else { return .missing }
+        return files.contentsEqual(atPath: helper.path, andPath: installed) ? .current : .outdated
     }
 
     /// What to say of the helper, if anything.
@@ -51,7 +61,7 @@ final class HelperInstaller {
         }
         let process = Process()
         let errors = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        process.executableURL = tool
         process.arguments = [
             "-e", "on run argv",
             "-e", "do shell script (item 1 of argv) with prompt (item 2 of argv) with administrator privileges",

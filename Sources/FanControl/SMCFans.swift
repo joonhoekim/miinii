@@ -3,6 +3,7 @@ import SMCKit
 public final class SMCFans: FanHardware {
     private let smc: SMC
     public let fans: Int
+    public let hasSwitch: Bool
     private let modeSuffix: String
 
     public init(_ smc: SMC) {
@@ -10,6 +11,7 @@ public final class SMCFans: FanHardware {
         fans = min(9, Int(smc.bytes("FNum")?.first ?? 0))
         // Newer chips spell it in lower case.
         modeSuffix = smc.bytes("F0md") != nil ? "md" : "Md"
+        hasSwitch = smc.has("Ftst")
     }
 
     public func actual(_ fan: Int) -> Double? { smc.float("F\(fan)Ac") }

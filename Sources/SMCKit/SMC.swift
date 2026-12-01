@@ -3,16 +3,30 @@ import IOKit
 
 /// The AppleSMC service. Reading needs no privileges, writing needs root.
 public final class SMC {
-    private static let structSize = 80
+    public static let structSize = 80
     private var connection: io_connect_t = 0
+    /// Sends one request struct and gives the reply's, or nil where it did not arrive.
+    private let send: ([UInt8]) -> [UInt8]?
     /// The keys the CPU temperature is read from, the hottest of them shown.
     private var keys: [(key: UInt32, size: UInt32)] = []
 
-    public init?() {
+    public convenience init?() {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
         guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }
+        var connection: io_connect_t = 0
         guard IOServiceOpen(service, mach_task_self_, 0, &connection) == kIOReturnSuccess else { return nil }
+        self.init(connection) { input in
+            var output = [UInt8](repeating: 0, count: Self.structSize)
+            var length = Self.structSize
+            let result = IOConnectCallStructMethod(connection, 2, input, input.count, &output, &length)
+            return result == kIOReturnSuccess ? output : nil
+        }
+    }
+
+    public init(_ connection: io_connect_t = 0, send: @escaping ([UInt8]) -> [UInt8]?) {
+        self.connection = connection
+        self.send = send
         keys = findKeys()
     }
 
@@ -22,6 +36,9 @@ public final class SMC {
         // Sensors of cores that are powered down read -4, 0 and the like.
         keys.compactMap { read($0.key, size: $0.size) }.filter { $0 > 10 && $0 < 130 }.max()
     }
+
+    /// Whether the chip has the key: unless the SMC says there is none, as any other failure may pass.
+    public func has(_ name: String) -> Bool { send(Self.request(Self.code(name), command: 9))?[40] != 0x84 }
 
     public func bytes(_ name: String) -> [UInt8]? {
         let key = Self.code(name)
@@ -57,9 +74,8 @@ public final class SMC {
             return [(hottest, size)]
         }
         // The count is the one big-endian integer read here; floats are little-endian.
-        guard let info = call(Self.code("#KEY"), command: 9),
-              let reply = call(Self.code("#KEY"), command: 5, size: Self.get(info, 28)) else { return [] }
-        let count = reply[48..<52].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+        guard let b = bytes("#KEY"), b.count == 4 else { return [] }
+        let count = b.reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
         return (0..<count).compactMap { index in
             guard let reply = call(0, command: 8, index: index) else { return nil }
             let key = Self.get(reply, 0)
@@ -78,16 +94,21 @@ public final class SMC {
     }
 
     private func call(_ key: UInt32, command: UInt8, size: UInt32 = 0, index: UInt32 = 0, data: [UInt8] = []) -> [UInt8]? {
-        var input = [UInt8](repeating: 0, count: Self.structSize)
-        Self.put(&input, 0, key)
-        Self.put(&input, 28, size)
-        Self.put(&input, 44, index)
+        guard let output = send(Self.request(key, command: command, size: size, index: index, data: data)),
+              output[40] == 0 else { return nil }
+        return output
+    }
+
+    private static func request(
+        _ key: UInt32, command: UInt8, size: UInt32 = 0, index: UInt32 = 0, data: [UInt8] = []
+    ) -> [UInt8] {
+        var input = [UInt8](repeating: 0, count: structSize)
+        put(&input, 0, key)
+        put(&input, 28, size)
+        put(&input, 44, index)
         input[42] = command
         input.replaceSubrange(48..<48 + data.count, with: data)
-        var output = [UInt8](repeating: 0, count: Self.structSize)
-        var length = Self.structSize
-        let result = IOConnectCallStructMethod(connection, 2, input, Self.structSize, &output, &length)
-        return result == kIOReturnSuccess && output[40] == 0 ? output : nil
+        return input
     }
 
     private static func code(_ name: String) -> UInt32 { name.utf8.reduce(0) { $0 << 8 | UInt32($1) } }

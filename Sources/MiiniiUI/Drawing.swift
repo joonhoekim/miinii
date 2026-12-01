@@ -8,7 +8,7 @@ enum Drawing {
     private static let gap: CGFloat = 2
     private static let meterWidth: CGFloat = 3
 
-    private enum Element {
+    enum Element {
         case mark(Mark, x: CGFloat, middle: CGFloat, side: CGFloat)
         case text(String, NSFont, right: CGFloat, middle: CGFloat)
         case meter(Double, x: CGFloat, middle: CGFloat, height: CGFloat)
@@ -44,7 +44,7 @@ enum Drawing {
         style == .row ? 22 : min(28, max(22, (bar - 8).rounded(.down)))
     }
 
-    private static func layout(_ columns: [[Cell]], _ style: Style, _ height: CGFloat) -> ([Element], CGFloat) {
+    static func layout(_ columns: [[Cell]], _ style: Style, _ height: CGFloat) -> ([Element], CGFloat) {
         // 8.5 pt in a 22 pt frame, 10 pt in a 28 pt one.
         let small = font(8.5 + (height - 22) / 4)
         let pitch = (height - 4) / 2
@@ -137,7 +137,7 @@ enum Drawing {
         }
     }
 
-    private static func measure(_ text: String, _ font: NSFont) -> CGFloat {
+    static func measure(_ text: String, _ font: NSFont) -> CGFloat {
         ceil((text as NSString).size(withAttributes: [.font: font]).width)
     }
 

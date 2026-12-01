@@ -29,7 +29,7 @@ public enum Wire {
         }
     }
 
-    public static func withAddress<T>(_ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T {
+    public static func withAddress<T>(_ path: String, _ body: (UnsafePointer<sockaddr>, socklen_t) -> T) -> T {
         var address = sockaddr_un()
         address.sun_family = sa_family_t(AF_UNIX)
         withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: path.utf8) }
@@ -58,12 +58,12 @@ public enum Wire {
     }
 
     /// Asks the helper; nil where it does not run.
-    public static func ask(_ line: String) -> [String]? {
+    public static func ask(_ line: String, at path: String = path) -> [String]? {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         defer { close(fd) }
         limit(fd, milliseconds: 500)
-        guard withAddress({ connect(fd, $0, $1) }) == 0 else { return nil }
+        guard withAddress(path, { connect(fd, $0, $1) }) == 0 else { return nil }
         send(fd, line)
         return receive(fd)?.split(whereSeparator: \.isWhitespace).map(String.init)
     }

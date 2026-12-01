@@ -3,18 +3,28 @@ import FanControl
 import SMCKit
 
 @MainActor
-final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let periods = [1, 2, 5, 10]
 
     private let sampler = Sampler()
-    private let defaults = UserDefaults.standard
-    private var statusItem: NSStatusItem!
+    private let defaults: UserDefaults
+    private var statusItem: NSStatusItem?
     private var timer: Timer?
     private var shown: (cells: [Cell], style: Style, height: CGFloat, scale: CGFloat)?
     private var sample = Sample()
     private var asleep = false
-    private let fans = FanClient()
-    private let installer = HelperInstaller()
+    private let fans: FanClient
+    private let installer: HelperInstaller
+
+    public override convenience init() {
+        self.init(defaults: .standard, fans: FanClient(), installer: HelperInstaller())
+    }
+
+    init(defaults: UserDefaults, fans: FanClient, installer: HelperInstaller) {
+        self.defaults = defaults
+        self.fans = fans
+        self.installer = installer
+    }
 
     private var period: Int {
         let saved = defaults.integer(forKey: "period")
@@ -28,8 +38,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: "hidden") }
     }
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
-        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    public func applicationDidFinishLaunching(_ notification: Notification) {
+        let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        self.statusItem = statusItem
         statusItem.autosaveName = "miinii"
         let menu = NSMenu()
         menu.delegate = self
@@ -63,6 +74,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func render() {
         // One image serves every display, so it fits the lowest menu bar.
+        guard let statusItem else { return }
         let bar = NSScreen.screens.map { max($0.safeAreaInsets.top, NSStatusBar.system.thickness) }.min() ?? 22
         let style = self.style
         let now = (cells: cells(sample, showing: Set(Item.allCases).subtracting(hidden)), style: style,
@@ -95,7 +107,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ]
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    public func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         for line in details() {
             let item = menu.addItem(withTitle: line, action: nil, keyEquivalent: "")
@@ -244,7 +256,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    func applicationWillTerminate(_ notification: Notification) { fans.choose(nil) }
+    public func applicationWillTerminate(_ notification: Notification) { fans.choose(nil) }
 
     @objc private func openMonitor() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))

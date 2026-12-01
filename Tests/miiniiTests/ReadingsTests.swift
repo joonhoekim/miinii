@@ -1,5 +1,5 @@
 import Testing
-@testable import miinii
+@testable import MiiniiUI
 
 @Test(arguments: [
     (0, "0K"), (125, "1K"), (42_500, "340K"), (124_900, "999K"), (124_990, "1.0M"),

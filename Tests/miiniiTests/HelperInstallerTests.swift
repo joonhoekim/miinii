@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-@testable import miinii
+@testable import MiiniiUI
 
 private func shell(_ command: String) throws -> String {
     let process = Process(), out = Pipe()
