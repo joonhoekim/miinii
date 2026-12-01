@@ -15,13 +15,17 @@ Apple silicon only.
 
 ## Install
 
-There is no download: build it with Xcode or its command line tools.
+It is built on your Mac, which needs Xcode or its command line tools.
 
     git clone https://github.com/joonhoekim/miinii.git
-    cd miinii
-    scripts/build-app.sh
-    cp -R dist/miinii.app /Applications/
-    open /Applications/miinii.app
+    miinii/scripts/install.sh
+
+or, without keeping the source,
+
+    curl -fsSL https://raw.githubusercontent.com/joonhoekim/miinii/main/scripts/install.sh | sh
+
+It goes into `~/Applications`, or where `APPS` says. Run the same again to update it. `install.sh --uninstall` removes the app and
+the fan helper.
 
 It asks once whether to open at login. Open at Login in its menu changes that at any time.
 

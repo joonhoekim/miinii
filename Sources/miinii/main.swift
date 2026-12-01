@@ -17,5 +17,10 @@ if arguments.contains("--print") {
     let delegate = App()
     app.setActivationPolicy(.accessory)
     app.delegate = delegate
+    // As quitting from the menu does, so that the fans are given back.
+    signal(SIGTERM, SIG_IGN)
+    let terminate = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .main)
+    terminate.setEventHandler { NSApplication.shared.terminate(nil) }
+    terminate.activate()
     app.run()
 }

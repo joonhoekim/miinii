@@ -1,7 +1,8 @@
 #!/bin/sh -e
 # Build dist/miinii.app. MAC_SIGN_ID names the signing certificate (default: ad hoc).
 cd "$(dirname "$0")/.."
-swift build -c release
+# Without debug entries, which name where it was built: the helper has to be the same from any directory.
+swift build -c release -Xlinker -S
 app=dist/miinii.app
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"

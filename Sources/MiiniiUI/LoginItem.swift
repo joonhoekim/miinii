@@ -28,8 +28,10 @@ extension App {
 
     /// Once, and not where it is decided already.
     var shouldAskAboutLogin: Bool {
-        guard let login, !defaults.bool(forKey: Self.askedKey) else { return false }
-        return login.status != .enabled && login.status != .requiresApproval
+        // Read first, at every launch: that is when macOS notices that the app was moved, and where from
+        // it is opened at login.
+        guard let status = login?.status, !defaults.bool(forKey: Self.askedKey) else { return false }
+        return status != .enabled && status != .requiresApproval
     }
 
     func askAboutLogin() {

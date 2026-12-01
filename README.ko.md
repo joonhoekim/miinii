@@ -15,13 +15,17 @@ Apple silicon 전용이다.
 
 ## 설치
 
-배포 파일은 없다. Xcode나 command line tools로 직접 빌드한다.
+쓰는 Mac에서 빌드한다. Xcode나 command line tools가 필요하다.
 
     git clone https://github.com/joonhoekim/miinii.git
-    cd miinii
-    scripts/build-app.sh
-    cp -R dist/miinii.app /Applications/
-    open /Applications/miinii.app
+    miinii/scripts/install.sh
+
+소스를 남기지 않으려면
+
+    curl -fsSL https://raw.githubusercontent.com/joonhoekim/miinii/main/scripts/install.sh | sh
+
+`~/Applications`에 설치한다. `APPS`로 바꿀 수 있다. 업데이트는 같은 명령을 다시 실행한다. `install.sh --uninstall`은 앱과 팬
+helper를 함께 지운다.
 
 처음 켤 때 로그인할 때 열지 한 번 묻는다. 메뉴의 Open at Login에서 언제든 바꿀 수 있다.
 

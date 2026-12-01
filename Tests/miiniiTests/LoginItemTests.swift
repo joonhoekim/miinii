@@ -6,7 +6,12 @@ import Testing
 
 @MainActor private final class FakeLogin: LoginItem {
     struct Refused: Error {}
-    var status = SMAppService.Status.notRegistered
+    var reads = 0
+    private var now = SMAppService.Status.notRegistered
+    var status: SMAppService.Status {
+        get { reads += 1; return now }
+        set { now = newValue }
+    }
     var next = SMAppService.Status.enabled
     var fails = false, opened = 0, registered = 0, unregistered = 0
     func register() throws {
@@ -153,4 +158,10 @@ import Testing
     let menu = try #require(menus.first)
     menu.delegate?.menuNeedsUpdate?(menu)
     #expect(menu.items.contains { $0.title == "Open at Login" } && menu.items.last?.title == "Quit miinii")
+}
+
+@MainActor @Test func theStatusIsReadAtEveryLaunch() {
+    let r = Rig()
+    r.defaults.set(true, forKey: App.askedKey)
+    #expect(!r.app.shouldAskAboutLogin && r.login.reads > 0)
 }
