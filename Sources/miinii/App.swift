@@ -1,0 +1,158 @@
+import AppKit
+
+@MainActor
+final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private static let periods = [1, 2, 5, 10]
+
+    private let sampler = Sampler()
+    private let defaults = UserDefaults.standard
+    private var statusItem: NSStatusItem!
+    private var timer: Timer?
+    private var shown: (cells: [Cell], style: Style, height: CGFloat, scale: CGFloat)?
+    private var sample = Sample()
+    private var asleep = false
+
+    private var period: Int {
+        let saved = defaults.integer(forKey: "period")
+        return Self.periods.contains(saved) ? saved : 5
+    }
+
+    private var style: Style { defaults.string(forKey: "style").flatMap(Style.init) ?? .grid }
+
+    private var hidden: Set<Item> {
+        get { Set((defaults.stringArray(forKey: "hidden") ?? []).compactMap(Item.init)) }
+        set { defaults.set(newValue.map(\.rawValue).sorted(), forKey: "hidden") }
+    }
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        statusItem.autosaveName = "miinii"
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(screensSlept), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
+        statusItem.button?.setAccessibilityLabel("miinii")
+        tick()
+        schedule()
+    }
+
+    private func schedule() {
+        timer?.invalidate()
+        timer = nil
+        guard !asleep else { return }
+        let timer = Timer(timeInterval: TimeInterval(period), target: self, selector: #selector(tick), userInfo: nil, repeats: true)
+        timer.tolerance = TimeInterval(period) / 5
+        // Common modes, so the values keep moving while the menu is open.
+        RunLoop.main.add(timer, forMode: .common)
+        self.timer = timer
+    }
+
+    @objc private func tick() {
+        sample = sampler.sample()
+        render()
+    }
+
+    private func render() {
+        // One image serves every display, so it fits the lowest menu bar.
+        let bar = NSScreen.screens.map { max($0.safeAreaInsets.top, NSStatusBar.system.thickness) }.min() ?? 22
+        let style = self.style
+        let now = (cells: cells(sample, showing: Set(Item.allCases).subtracting(hidden)), style: style,
+                   height: Drawing.height(bar: bar, style: style),
+                   scale: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+        if let shown, shown == now { return }
+        shown = now
+        let image = Drawing.image(now.cells, style: style, height: now.height, scale: now.scale)
+        statusItem.button?.imageScaling = .scaleNone
+        statusItem.button?.image = image
+        if statusItem.length != image.size.width { statusItem.length = image.size.width }
+    }
+
+    @objc private func screensChanged() { render() }
+    @objc private func screensSlept() { asleep = true; schedule() }
+    @objc private func screensWoke() { asleep = false; schedule() }
+
+    // MARK: Menu
+
+    private func details() -> [String] {
+        func size(_ bytes: UInt64, _ style: ByteCountFormatter.CountStyle) -> String {
+            ByteCountFormatter.string(fromByteCount: Int64(bytes), countStyle: style)
+        }
+        let cpu = [sample.cpu.map { String(format: "%.0f%%", $0) }, sample.temperature.map { String(format: "%.1f °C", $0) }]
+        return [
+            "CPU  " + cpu.compactMap { $0 }.joined(separator: "  "),
+            "Memory  \(size(sample.memoryUsed, .memory)) of \(size(sample.memoryTotal, .memory))",
+            "SSD  \(size(sample.diskFree, .file)) free of \(size(sample.diskTotal, .file))",
+            "Network  ↑ \(longRate(sample.up ?? 0))  ↓ \(longRate(sample.down ?? 0))",
+        ]
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        menu.removeAllItems()
+        for line in details() {
+            let item = menu.addItem(withTitle: line, action: nil, keyEquivalent: "")
+            item.isEnabled = false
+        }
+        menu.addItem(.separator())
+        add(to: menu, "Open Activity Monitor", #selector(openMonitor))
+        menu.addItem(.separator())
+        let hidden = self.hidden
+        for item in Item.allCases {
+            let entry = add(to: menu, "Show \(item.title)", #selector(toggle(_:)))
+            entry.representedObject = item.rawValue
+            entry.state = hidden.contains(item) ? .off : .on
+        }
+        let layout = menu.addItem(withTitle: "Layout", action: nil, keyEquivalent: "")
+        let styles = NSMenu()
+        for style in Style.allCases {
+            let entry = add(to: styles, style.title, #selector(chooseStyle(_:)))
+            entry.representedObject = style.rawValue
+            entry.state = style == self.style ? .on : .off
+        }
+        layout.submenu = styles
+        let interval = menu.addItem(withTitle: "Update Every", action: nil, keyEquivalent: "")
+        let choices = NSMenu()
+        for seconds in Self.periods {
+            let entry = add(to: choices, "\(seconds) s", #selector(choosePeriod(_:)))
+            entry.tag = seconds
+            entry.state = seconds == period ? .on : .off
+        }
+        interval.submenu = choices
+        menu.addItem(.separator())
+        menu.addItem(withTitle: "Quit miinii", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+    }
+
+    @discardableResult
+    private func add(to menu: NSMenu, _ title: String, _ action: Selector) -> NSMenuItem {
+        let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+        item.target = self
+        return item
+    }
+
+    @objc private func toggle(_ sender: NSMenuItem) {
+        guard let item = (sender.representedObject as? String).flatMap(Item.init) else { return }
+        let next = hidden.symmetricDifference([item])
+        // With every item hidden there would be nothing to click.
+        guard next.count < Item.allCases.count else { return NSSound.beep() }
+        hidden = next
+        render()
+    }
+
+    @objc private func chooseStyle(_ sender: NSMenuItem) {
+        defaults.set(sender.representedObject, forKey: "style")
+        render()
+    }
+
+    @objc private func choosePeriod(_ sender: NSMenuItem) {
+        defaults.set(sender.tag, forKey: "period")
+        schedule()
+    }
+
+    @objc private func openMonitor() {
+        NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
+    }
+}
