@@ -1,4 +1,6 @@
 import AppKit
+import FanControl
+import SMCKit
 
 @MainActor
 final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -11,6 +13,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var shown: (cells: [Cell], style: Style, height: CGFloat, scale: CGFloat)?
     private var sample = Sample()
     private var asleep = false
+    private let fans = FanClient()
 
     private var period: Int {
         let saved = defaults.integer(forKey: "period")
@@ -123,6 +126,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         interval.submenu = choices
         menu.addItem(.separator())
+        addFans(to: menu)
         menu.addItem(withTitle: "Quit miinii", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
@@ -151,6 +155,43 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         defaults.set(sender.tag, forKey: "period")
         schedule()
     }
+
+    /// Nothing where the machine has no fans.
+    private func addFans(to menu: NSMenu) {
+        guard let speeds = fans.speeds() else { return }
+        let item = menu.addItem(withTitle: "Fans  \(speeds)", action: nil, keyEquivalent: "")
+        let choices = NSMenu()
+        if let note = fans.refresh() {
+            choices.addItem(withTitle: note, action: nil, keyEquivalent: "").isEnabled = false
+        }
+        if fans.available {
+            let entry = add(to: choices, "Automatic", #selector(chooseFans(_:)))
+            entry.state = fans.level == nil ? .on : .off
+            for level in Level.allCases {
+                let entry = add(to: choices, "\(level.title)  \(level.rawValue)%", #selector(chooseFans(_:)))
+                entry.tag = level.rawValue
+                entry.state = fans.level == level ? .on : .off
+            }
+        }
+        if fans.available {
+            choices.addItem(.separator())
+            for policy in HeatPolicy.allCases.reversed() {
+                let entry = add(to: choices, policy.title, #selector(chooseHeatPolicy(_:)))
+                entry.representedObject = policy.rawValue
+                entry.state = fans.policy == policy ? .on : .off
+            }
+        }
+        item.submenu = choices
+        menu.addItem(.separator())
+    }
+
+    @objc private func chooseFans(_ sender: NSMenuItem) { fans.choose(Level(rawValue: sender.tag)) }
+
+    @objc private func chooseHeatPolicy(_ sender: NSMenuItem) {
+        if let policy = (sender.representedObject as? String).flatMap(HeatPolicy.init) { fans.policy = policy }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) { fans.choose(nil) }
 
     @objc private func openMonitor() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))

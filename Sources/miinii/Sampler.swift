@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import SMCKit
 
 struct Sample {
     var cpu: Double?

@@ -1,14 +1,14 @@
 import Foundation
 import IOKit
 
-/// Reads temperatures from the AppleSMC service. Needs no privileges.
-final class SMC {
+/// The AppleSMC service. Reading needs no privileges, writing needs root.
+public final class SMC {
     private static let structSize = 80
     private var connection: io_connect_t = 0
     /// The keys the CPU temperature is read from, the hottest of them shown.
     private var keys: [(key: UInt32, size: UInt32)] = []
 
-    init?() {
+    public init?() {
         let service = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("AppleSMC"))
         guard service != 0 else { return nil }
         defer { IOObjectRelease(service) }
@@ -18,9 +18,35 @@ final class SMC {
 
     deinit { if connection != 0 { IOServiceClose(connection) } }
 
-    func cpuTemperature() -> Double? {
+    public func cpuTemperature() -> Double? {
         // Sensors of cores that are powered down read -4, 0 and the like.
         keys.compactMap { read($0.key, size: $0.size) }.filter { $0 > 10 && $0 < 130 }.max()
+    }
+
+    public func bytes(_ name: String) -> [UInt8]? {
+        let key = Self.code(name)
+        guard let info = call(key, command: 9) else { return nil }
+        let size = Self.get(info, 28)
+        guard size > 0, size <= 32, let reply = call(key, command: 5, size: size) else { return nil }
+        return Array(reply[48..<48 + Int(size)])
+    }
+
+    public func float(_ name: String) -> Double? {
+        guard let b = bytes(name), b.count == 4 else { return nil }
+        return Double(Float(bitPattern: Self.get(b, 0)))
+    }
+
+    /// Whether the SMC took the write; the value itself is to be read back.
+    public func write(_ name: String, _ value: [UInt8]) -> Bool {
+        let key = Self.code(name)
+        guard let info = call(key, command: 9), Int(Self.get(info, 28)) == value.count else { return false }
+        return call(key, command: 6, size: UInt32(value.count), data: value) != nil
+    }
+
+    public func write(_ name: String, float value: Double) -> Bool {
+        var b = [UInt8](repeating: 0, count: 4)
+        Self.put(&b, 0, Float(value).bitPattern)
+        return write(name, b)
     }
 
     /// TCMz is the hottest point of the CPU and stays valid while cores are powered down.
@@ -51,12 +77,13 @@ final class SMC {
         call(key, command: 5, size: size).map { Double(Float(bitPattern: Self.get($0, 48))) }
     }
 
-    private func call(_ key: UInt32, command: UInt8, size: UInt32 = 0, index: UInt32 = 0) -> [UInt8]? {
+    private func call(_ key: UInt32, command: UInt8, size: UInt32 = 0, index: UInt32 = 0, data: [UInt8] = []) -> [UInt8]? {
         var input = [UInt8](repeating: 0, count: Self.structSize)
         Self.put(&input, 0, key)
         Self.put(&input, 28, size)
         Self.put(&input, 44, index)
         input[42] = command
+        input.replaceSubrange(48..<48 + data.count, with: data)
         var output = [UInt8](repeating: 0, count: Self.structSize)
         var length = Self.structSize
         let result = IOConnectCallStructMethod(connection, 2, input, Self.structSize, &output, &length)
