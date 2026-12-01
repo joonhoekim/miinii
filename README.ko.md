@@ -23,7 +23,7 @@ Apple silicon 전용이다.
     cp -R dist/miinii.app /Applications/
     open /Applications/miinii.app
 
-로그인할 때 시작하려면 시스템 설정 › 일반 › 로그인 항목에 추가한다.
+처음 켤 때 로그인할 때 열지 한 번 묻는다. 메뉴의 Open at Login에서 언제든 바꿀 수 있다.
 
 ## 배치
 
@@ -37,6 +37,7 @@ Apple silicon 전용이다.
 | One Row | <img src="docs/row.png" width="410" alt=""> |
 
 메뉴 막대에 자리가 모자라면 macOS가 아이템을 숨긴다. 항목을 줄이거나 더 좁은 배치를 고른다.
+숨겨져 있을 때는 앱을 다시 열면 메뉴가 있는 창이 나온다.
 
 ## 값의 기준
 

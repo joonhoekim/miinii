@@ -23,7 +23,7 @@ There is no download: build it with Xcode or its command line tools.
     cp -R dist/miinii.app /Applications/
     open /Applications/miinii.app
 
-To start it at login, add it under System Settings › General › Login Items.
+It asks once whether to open at login. Open at Login in its menu changes that at any time.
 
 ## Layouts
 
@@ -37,6 +37,7 @@ Choose one in the menu under Layout. Which items are shown and how often they ar
 | One Row | <img src="docs/row.png" width="410" alt=""> |
 
 Where the menu bar has no room left, macOS hides the item. Hide some items or choose a narrower layout.
+While it is hidden, opening the app again shows a window with its menu.
 
 ## What the numbers are
 

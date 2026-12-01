@@ -7,7 +7,13 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private static let periods = [1, 2, 5, 10]
 
     private let sampler = Sampler()
-    private let defaults: UserDefaults
+    let defaults: UserDefaults
+    let login: (any LoginItem)?
+    /// These are replaced in tests, where nothing may open.
+    var popUp: @MainActor (NSMenu, NSView) -> Void = { _ = $0.popUp(positioning: nil, at: NSPoint(x: 0, y: $1.bounds.maxY + 4), in: $1) }
+    var present: @MainActor (NSWindow) -> Void = { NSApp.activate(); $0.makeKeyAndOrderFront(nil); $0.orderFrontRegardless() }
+    private var window: NSWindow?
+    var alert: @MainActor (NSAlert) -> NSApplication.ModalResponse = { NSApp.activate(); return $0.runModal() }
     private var statusItem: NSStatusItem?
     private var timer: Timer?
     private var shown: (cells: [Cell], style: Style, height: CGFloat, scale: CGFloat)?
@@ -18,10 +24,11 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private lazy var editor = CurveEditor(fans.presets, fans)
 
     public override convenience init() {
-        self.init(defaults: .standard, fans: FanClient(), installer: HelperInstaller())
+        self.init(defaults: .standard, fans: FanClient(), installer: HelperInstaller(), login: MainLoginItem.current())
     }
 
-    init(defaults: UserDefaults, fans: FanClient, installer: HelperInstaller) {
+    init(defaults: UserDefaults, fans: FanClient, installer: HelperInstaller, login: (any LoginItem)? = nil) {
+        self.login = login
         self.defaults = defaults
         self.fans = fans
         self.installer = installer
@@ -56,6 +63,8 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         tick()
         schedule()
         fans.resume()
+        // Not before the app has finished launching, as it waits for the answer.
+        if shouldAskAboutLogin { DispatchQueue.main.async { self.askAboutLogin() } }
     }
 
     private func schedule() {
@@ -95,6 +104,43 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func screensWoke() { asleep = false; schedule() }
 
     // MARK: Menu
+
+    /// Opened again while it runs: the way to the menu where macOS hides the item for lack of room. A
+    /// window, as a menu that opens by itself closes as soon as another app comes to the front.
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        guard sender.modalWindow == nil else { return true }
+        let window = self.window ?? reopenWindow()
+        self.window = window
+        present(window)
+        return false
+    }
+
+    func reopenWindow() -> NSWindow {
+        let text = NSTextField(wrappingLabelWithString:
+            "miinii is running in the menu bar. Where there is no room for it, macOS hides it: remove other items, "
+            + "or show fewer values or a narrower layout from its menu.")
+        text.preferredMaxLayoutWidth = 320
+        let button = NSButton(title: "Show Menu", target: self, action: #selector(showMenu(_:)))
+        button.keyEquivalent = "\r"
+        let stack = NSStackView(views: [text, button])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 14
+        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
+        let window = NSWindow(contentRect: .zero, styleMask: [.titled, .closable], backing: .buffered, defer: true)
+        window.title = "miinii"
+        window.isReleasedWhenClosed = false
+        window.contentView = stack
+        window.setContentSize(stack.fittingSize)
+        window.center()
+        return window
+    }
+
+    @objc func showMenu(_ sender: NSButton) {
+        let menu = NSMenu()
+        menu.delegate = self
+        popUp(menu, sender)
+    }
 
     private func details() -> [String] {
         func size(_ bytes: UInt64, _ style: ByteCountFormatter.CountStyle) -> String {
@@ -142,11 +188,12 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         interval.submenu = choices
         menu.addItem(.separator())
         addFans(to: menu)
+        addLogin(to: menu)
         menu.addItem(withTitle: "Quit miinii", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
 
     @discardableResult
-    private func add(to menu: NSMenu, _ title: String, _ action: Selector) -> NSMenuItem {
+    func add(to menu: NSMenu, _ title: String, _ action: Selector) -> NSMenuItem {
         let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
         item.target = self
         return item
@@ -269,23 +316,25 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         work { failure in
             self.fans.resume()
             guard let failure else { return }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "The fan helper could not be changed"
-            alert.informativeText = failure
-            NSApp.activate()
-            alert.runModal()
+            self.warn("The fan helper could not be changed", failure)
         }
     }
 
-    private func ask(_ title: String, _ text: String, button: String) -> Bool {
+    func warn(_ title: String, _ text: String) {
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = text
+        _ = self.alert(alert)
+    }
+
+    func ask(_ title: String, _ text: String, button: String, cancel: String = "Cancel") -> Bool {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = text
         alert.addButton(withTitle: button)
-        alert.addButton(withTitle: "Cancel")
-        NSApp.activate()
-        return alert.runModal() == .alertFirstButtonReturn
+        alert.addButton(withTitle: cancel)
+        return self.alert(alert) == .alertFirstButtonReturn
     }
 
     public func applicationWillTerminate(_ notification: Notification) { fans.pause() }
