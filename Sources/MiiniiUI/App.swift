@@ -15,6 +15,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var asleep = false
     private let fans: FanClient
     private let installer: HelperInstaller
+    private lazy var editor = CurveEditor(fans.presets, fans)
 
     public override convenience init() {
         self.init(defaults: .standard, fans: FanClient(), installer: HelperInstaller())
@@ -181,12 +182,23 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if fans.available {
             let entry = add(to: choices, "Automatic", #selector(chooseFans(_:)))
-            entry.state = fans.level == nil ? .on : .off
-            for level in Level.allCases {
+            entry.state = fans.level == nil && fans.curve == nil ? .on : .off
+            choices.addItem(.separator())
+            for preset in fans.presets.all {
+                let entry = add(to: choices, preset.name, #selector(chooseCurve(_:)))
+                entry.representedObject = preset.name
+                entry.state = fans.curve == preset.name ? .on : .off
+            }
+            add(to: choices, "Edit Curves…", #selector(editCurves))
+            choices.addItem(.separator())
+            for level in Level.presets {
                 let entry = add(to: choices, "\(level.title)  \(level.rawValue)%", #selector(chooseFans(_:)))
                 entry.tag = level.rawValue
                 entry.state = fans.level == level ? .on : .off
             }
+            let own = fans.level.flatMap { Level.presets.contains($0) ? nil : $0 }
+            let other = add(to: choices, own.map { "Other  \($0.rawValue)%…" } ?? "Other…", #selector(chooseOther))
+            other.state = own == nil ? .off : .on
         }
         if fans.available {
             choices.addItem(.separator())
@@ -211,6 +223,24 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func chooseFans(_ sender: NSMenuItem) { fans.choose(Level(rawValue: sender.tag)) }
+
+    @objc private func chooseCurve(_ sender: NSMenuItem) {
+        if let name = sender.representedObject as? String { fans.follow(name) }
+    }
+
+    @objc private func editCurves() { editor.open() }
+
+    @objc private func chooseOther() {
+        let alert = NSAlert()
+        alert.messageText = "Fan speed"
+        alert.informativeText = "\(Level.fixed.lowerBound)–\(Level.fixed.upperBound) percent of the fans' range."
+        let input = PercentInput(fans.level?.rawValue ?? 50)
+        alert.accessoryView = input
+        alert.addButton(withTitle: "Set")
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        if alert.runModal() == .alertFirstButtonReturn { fans.choose(Level(rawValue: input.value)) }
+    }
 
     @objc private func chooseHeatPolicy(_ sender: NSMenuItem) {
         if let policy = (sender.representedObject as? String).flatMap(HeatPolicy.init) { fans.policy = policy }
@@ -261,4 +291,35 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openMonitor() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
     }
+}
+
+/// A slider and a number that say the same.
+@MainActor
+final class PercentInput: NSView {
+    let slider = NSSlider(), field = NSTextField()
+
+    init(_ percent: Int) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+        slider.frame = NSRect(x: 0, y: 0, width: 200, height: 24)
+        slider.minValue = Double(Level.fixed.lowerBound)
+        slider.maxValue = Double(Level.fixed.upperBound)
+        slider.integerValue = percent
+        slider.target = self
+        slider.action = #selector(slid)
+        field.frame = NSRect(x: 208, y: 0, width: 52, height: 24)
+        field.alignment = .right
+        field.integerValue = percent
+        field.target = self
+        field.action = #selector(typed)
+        addSubview(slider)
+        addSubview(field)
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    /// The number, also where it is still being typed.
+    var value: Int { min(max(Int(field.stringValue) ?? slider.integerValue, Level.fixed.lowerBound), Level.fixed.upperBound) }
+
+    @objc private func slid() { field.integerValue = slider.integerValue }
+    @objc private func typed() { slider.integerValue = value; field.integerValue = value }
 }

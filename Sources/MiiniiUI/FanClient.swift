@@ -8,6 +8,7 @@ extension Level {
         case .raised: "Raised"
         case .strong: "Strong"
         case .full: "Full"
+        default: "Custom"
         }
     }
 }
@@ -25,6 +26,9 @@ extension HeatPolicy {
 @MainActor
 final class FanClient {
     private(set) var level: Level?
+    /// The preset that is followed, by name. Not together with a level.
+    private(set) var curve: String?
+    let presets: Presets
     private(set) var available = false
     private let fans: SMCFans?
     private let defaults: UserDefaults
@@ -36,6 +40,7 @@ final class FanClient {
          ask: @escaping (String) -> [String]? = { Wire.ask($0) }) {
         self.fans = fans
         self.defaults = defaults
+        presets = Presets(defaults)
         self.ask = ask
     }
 
@@ -50,6 +55,13 @@ final class FanClient {
 
     private func request(_ level: Level) -> [String]? { ask("set \(level.rawValue) \(policy.rawValue)") }
 
+    var temperature: Double? { fans?.temperature }
+
+    private func request(_ preset: Preset) -> [String]? { ask("curve \(preset.curve.text)") }
+
+    /// What is wanted now, asked for anew.
+    private func request() -> [String]? { level.map { request($0) } ?? curve.flatMap { presets[$0] }.flatMap { request($0) } }
+
     func speeds() -> String? {
         guard let fans, fans.fans > 0 else { return nil }
         let all = (0..<fans.fans).compactMap(fans.actual)
@@ -62,39 +74,60 @@ final class FanClient {
         let reply = ask("status")
         available = reply != nil
         guard let reply else { return nil }
-        if level != nil { take(reply) }
+        if level != nil || curve != nil { take(reply) }
         if reply.first == "taking" { return "Taking over the fans…" }
         if reply.last == "boosted" { return "Hot: full speed" }
+        if curve != nil, reply.first == "watching" { return "Cool enough: left to macOS" }
+        if curve != nil, reply.first == "holding", reply.count > 1 { return "Following the curve: \(reply[1])%" }
         return note
     }
 
     func choose(_ new: Level?) {
-        guard new != nil || level != nil else { return }
+        guard new != nil || level != nil || curve != nil else { return }
+        begin(level: new, curve: nil)
+    }
+
+    func follow(_ name: String) {
+        guard presets[name] != nil else { return }
+        begin(level: nil, curve: name)
+    }
+
+    /// Edited while it may be in use.
+    func curveChanged(_ name: String) {
+        if curve == name, let preset = presets[name] { take(request(preset)) }
+    }
+
+    func curveRenamed(_ old: String, _ new: String) { if curve == old { curve = new } }
+
+    private func begin(level new: Level?, curve name: String?) {
         note = nil
         level = new
+        curve = name
         timer?.invalidate()
         timer = nil
-        guard let new else { _ = ask("auto"); return }
+        guard new != nil || name != nil else { _ = ask("auto"); return }
         let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.renew() }
         }
         timer.tolerance = 0.5
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
-        take(request(new))
+        take(request())
     }
 
     func renew() { take(ask("renew")) }
 
     private func take(_ reply: [String]?) {
-        guard let level else { return }
+        guard level != nil || curve != nil else { return }
         guard let reply else { return drop("The fan helper does not answer") }
         if reply.first == "invalid" { return drop("The fan helper is another version") }
         guard reply.first == "auto" else { return }
         switch reply.dropFirst().first.flatMap(Reason.init) {
         // Woken up, or held up for longer than the lease: what was asked for still holds.
-        case .sleep, .lease: _ = request(level)
+        case .sleep, .lease: _ = request()
         case .hot: drop("Given back to macOS: too hot")
+        case .blind: drop("Given back to macOS: the temperature cannot be read")
+        case .stalled: drop("Given back to macOS: the fans do not reach the speed set")
         case .busy: drop("Another program controls the fans")
         case .failed, nil: drop("The fans could not be controlled")
         }
@@ -104,6 +137,7 @@ final class FanClient {
         timer?.invalidate()
         timer = nil
         level = nil
+        curve = nil
         note = why
     }
 }

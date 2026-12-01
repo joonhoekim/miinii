@@ -1,12 +1,21 @@
 import Testing
 @testable import FanControl
+@testable import MiiniiUI
 
 private final class FakeFans: FanHardware {
     let fans = 2
     var modes = [3, 3], targets = [0.0, 0.0]
     var switchOn = false, readable = true, hasSwitch = true
     var unlocked: Bool? { get { hasSwitch && readable ? switchOn : nil } set { switchOn = newValue ?? false } }
-    var temperature: Double? = 50
+    /// What is written reads back a little later, by the next tick, whose first read is this.
+    private var shown = [0.0, 0.0], degrees: Double? = 50
+    var temperature: Double? {
+        get { shown = targets; return degrees }
+        set { degrees = newValue }
+    }
+    /// Nil: the fans are always at their targets.
+    var speeds: [Double?]?
+    func actual(_ fan: Int) -> Double? { speeds.map { $0[fan] } ?? targets[fan] }
     var yields = 2, stuck = false, marker: FakeMarker?
     var unmarkedWrites = 0
     private func wrote() { if marker?.isSet != true { unmarkedWrites += 1 } }
@@ -20,7 +29,7 @@ private final class FakeFans: FanHardware {
         return true
     }
     func range(_ fan: Int) -> ClosedRange<Double>? { 2000...8000 }
-    func target(_ fan: Int) -> Double? { targets[fan] }
+    func target(_ fan: Int) -> Double? { shown[fan] }
     func setTarget(_ fan: Int, _ rpm: Double) -> Bool { wrote(); targets[fan] = rpm; return true }
     func setUnlocked(_ on: Bool) -> Bool { wrote(); unlocked = on; return true }
 }
@@ -130,7 +139,7 @@ private func given(_ f: FakeFans, _ m: FakeMarker, _ c: Controller) -> Bool {
 
 @Test func onlyTheKnownRequestsAreTaken() {
     #expect(Wire.parse("set 40 boost\n") == .set(.raised, .boost))
-    for bad in ["set 0 boost", "set 41 boost", "set", "set 40", "set 40 1", "set 40 boost x", "", "auto x"] { #expect(Wire.parse(bad) == nil) }
+    for bad in ["set 9 boost", "set 101 boost", "set -40 boost", "set 40.5 boost", "set", "set 40", "set 40 1", "set 40 boost x", "", "auto x"] { #expect(Wire.parse(bad) == nil) }
 }
 
 @Test func boostTurnsUpForTheHeatAndDownOnceCalm() {
@@ -262,8 +271,16 @@ private func given(_ f: FakeFans, _ m: FakeMarker, _ c: Controller) -> Bool {
     var now = 0.0
     for _ in 0..<300 {
         now += Double.random(in: 0...3, using: &random)
-        switch Int.random(in: 0..<12, using: &random) {
-        case 0, 1: c.set(Level.allCases.randomElement(using: &random)!, HeatPolicy.allCases.randomElement(using: &random)!, at: now)
+        switch Int.random(in: 0..<14, using: &random) {
+        case 0: c.follow(curves.randomElement(using: &random)!, at: now)
+        case 12: f.speeds = [nil, [0, 0], [nil, 8000]].randomElement(using: &random)!
+        case 13 where !f.modes.contains(1) && !f.switchOn:
+            // Another program for a moment: none of its fans may be touched.
+            f.modes = [1, 1]
+            let wrote = f.unmarkedWrites, state = c.state
+            if state == .auto || state == .watching { c.tick(at: now); c.release(); #expect(f.modes == [1, 1] && f.unmarkedWrites == wrote) }
+            f.modes = [3, 3]
+        case 1: c.set(Level.presets.randomElement(using: &random)!, HeatPolicy.allCases.randomElement(using: &random)!, at: now)
         case 2: c.renew(at: now)
         case 3: c.release()
         case 4: f.temperature = [nil, 40, 90, 97, 110].randomElement(using: &random)!
@@ -296,4 +313,241 @@ private struct SystemLike: RandomNumberGenerator {
         z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
         return z ^ (z >> 31)
     }
+}
+
+private let curves = Preset.defaults.map(\.curve)
+private let line = Curve(.line, [.init(65, 0), .init(80, 20), .init(90, 100)])!
+
+/// Half a second at a time, as the helper ticks, with the request kept up.
+private func run(_ c: Controller, _ from: Double, _ seconds: Double) -> Double {
+    var now = from
+    while now < from + seconds { now += 0.5; c.renew(at: now); c.tick(at: now) }
+    return now
+}
+
+private func following(_ curve: Curve = line, _ temperature: Double) -> (FakeFans, FakeMarker, Controller, Double) {
+    let (f, m, c) = rig()
+    f.temperature = temperature
+    c.follow(curve, at: 0)
+    return (f, m, c, run(c, 0, 5))
+}
+
+@Test func belowTheCurveTheFansAreTheSystems() {
+    let (f, m, c, now) = following(line, 60)
+    #expect(c.state == .watching && !c.idle && f.modes == [3, 3] && !f.switchOn && !m.isSet && f.unmarkedWrites == 0)
+    #expect(Wire.reply(c) == "watching")
+    f.temperature = 85
+    _ = run(c, now, 60)
+    #expect(c.state == .holding(Level(60)) && f.targets == [5600, 5600] && m.isSet && f.unmarkedWrites == 0)
+}
+
+@Test func aCooledCurveGivesTheFansBackAndTakesThemAgain() {
+    let (f, m, c, start) = following(line, 85)
+    var now = run(c, start, 30)
+    f.temperature = 62
+    now = run(c, now, 200)
+    #expect(m.isSet)  // within the margin
+    f.temperature = 40
+    now = run(c, now, 25)
+    #expect(m.isSet)
+    now = run(c, now, 100)
+    #expect(c.state == .watching && f.modes == [0, 0] && !f.switchOn && !m.isSet)
+    f.temperature = 95
+    f.yields = 0
+    _ = run(c, now, 60)
+    #expect(c.state == .holding(.full) && f.targets == [8000, 8000])
+}
+
+@Test func aCurvesReleaseGoesOnUntilItReadsBack() {
+    let (f, m, c, start) = following(line, 85)
+    f.stuck = true
+    f.temperature = 40
+    var now = run(c, start, 200)
+    #expect(c.state == .releasing && m.isSet)
+    f.stuck = false
+    now = run(c, now, 1)
+    #expect(c.state == .watching && !m.isSet && !f.switchOn)
+}
+
+@Test func heatDoesNotEndACurve() {
+    let (f, _, c, start) = following(line, 85)
+    f.temperature = 115
+    _ = run(c, start, 120)
+    #expect(c.state == .holding(.full) && f.targets == [8000, 8000])
+}
+
+@Test func aSpikeHardlyMovesTheFans() {
+    let (f, _, c, start) = following(line, 70)
+    let before = f.targets[0]
+    f.temperature = 100
+    let now = run(c, start, 0.5)
+    f.temperature = 70
+    _ = run(c, now, 0.5)
+    #expect(f.targets[0] - before < 600)
+}
+
+@Test func theFansSlowDownGradually() {
+    let (f, _, c, start) = following(line, 95)
+    var now = run(c, start, 30)
+    #expect(f.targets[0] == 8000)
+    f.temperature = 50
+    var last = f.targets[0]
+    for _ in 0..<40 {
+        now = run(c, now, 1)
+        #expect(last - f.targets[0] <= 6000 * 0.035 && f.targets[0] <= last)
+        last = f.targets[0]
+    }
+    #expect(last < 6000)
+}
+
+@Test func stepsDoNotFlutterAtTheirEdge() {
+    let (f, _, c, start) = following(Curve(.steps, [.init(80, 70), .init(90, 100)])!, 90)
+    var now = run(c, start, 60)
+    for i in 0..<20 {
+        f.temperature = i % 2 == 0 ? 88 : 91
+        now = run(c, now, 10)
+        #expect(f.targets[0] == 8000)
+    }
+}
+
+@Test func anUnreadableTemperatureEndsACurve() {
+    for t in [60.0, 85] {
+        let (f, m, c, start) = following(line, t)
+        f.temperature = nil
+        c.tick(at: start + 0.5)
+        #expect(c.state == .auto && c.reason == .blind && !f.modes.contains(1) && !f.switchOn && !m.isSet)
+        c.follow(line, at: start + 1)
+        #expect(c.state == .auto && c.reason == .blind)
+    }
+}
+
+@Test func fansThatDoNotFollowEndACurve() {
+    for speeds: [Double?] in [[0, 8000], [nil, 8000]] {
+        let (f, m, c, start) = following(line, 95)
+        var now = run(c, start, 30)
+        f.speeds = speeds
+        now = run(c, now, 15)
+        #expect(c.state == .holding(.full))
+        now = run(c, now, 10)
+        #expect(given(f, m, c) && c.reason == .stalled)
+    }
+}
+
+@Test func fansThatCatchUpDoNotEndACurve() {
+    let (f, _, c, start) = following(line, 95)
+    var now = run(c, start, 10)
+    for _ in 0..<4 {
+        f.speeds = [0, 0]
+        now = run(c, now, 15)
+        f.speeds = nil
+        now = run(c, now, 2)
+    }
+    #expect(c.state == .holding(.full))
+}
+
+@Test func aCurveNeedsRenewing() {
+    for t in [60.0, 85] {
+        let (f, m, c, start) = following(line, t)
+        c.tick(at: start + 11)
+        #expect(c.state == .auto && c.reason == .lease && !f.modes.contains(1) && !f.switchOn && !m.isSet)
+    }
+}
+
+@Test func watchingLeavesAnotherProgramAlone() {
+    let (f, m, c, start) = following(line, 60)
+    f.modes = [1, 1]
+    f.switchOn = true
+    c.release()
+    #expect(c.state == .auto && f.modes == [1, 1] && f.switchOn && f.unmarkedWrites == 0)
+    c.follow(line, at: start)
+    f.temperature = 85
+    _ = run(c, start, 60)
+    #expect(c.state == .auto && c.reason == .busy && f.modes == [1, 1] && f.switchOn && f.unmarkedWrites == 0 && !m.isSet)
+}
+
+@Test func aCurveTakesNothingWhileGoingToSleep() {
+    let (f, m, c, start) = following(line, 60)
+    c.willSleep()
+    f.temperature = 95
+    var now = run(c, start, 60)
+    #expect(c.state == .watching && !m.isSet)
+    c.release(.sleep)
+    c.follow(line, at: now)
+    #expect(c.state == .auto && c.reason == .sleep && f.modes == [3, 3])
+    c.woke()
+    c.follow(line, at: now)
+    now = run(c, now, 10)
+    #expect(c.state == .holding(.full))
+}
+
+@Test func sleepEndsACurvesOwnReleaseToo() {
+    let (f, m, c, start) = following(line, 85)
+    f.stuck = true
+    f.temperature = 40
+    let now = run(c, start, 200)
+    c.willSleep()
+    c.release(.sleep)
+    f.stuck = false
+    c.tick(at: now + 1)
+    #expect(given(f, m, c))
+}
+
+@Test func curvesAndFixedSpeedsReplaceEachOther() {
+    let (f, m, c, start) = following(line, 85)
+    c.set(.full, at: start)
+    var now = run(c, start, 2)
+    #expect(c.state == .holding(.full))
+    f.temperature = 70
+    c.follow(line, at: now)
+    now = run(c, now, 90)
+    #expect(c.state == .holding(Level(12)))  // the curve at 74, for the slack
+    c.set(.raised, .release, at: now)
+    f.temperature = 96
+    for i in 1...3 { c.tick(at: now + Double(i) / 2) }
+    #expect(given(f, m, c) && c.reason == .hot)  // a fixed speed's limits are back
+}
+
+@Test func aFixedSpeedReplacesAWatchedCurve() {
+    let (f, m, c, start) = following(line, 50)
+    c.set(.raised, at: start)
+    _ = run(c, start, 3)
+    #expect(c.state == .holding(.raised) && m.isSet && f.targets == [4400, 4400])
+}
+
+@Test func aNewCurveTakesEffectWhileHeld() {
+    let (f, _, c, start) = following(line, 85)
+    var now = run(c, start, 30)
+    c.follow(Curve(.steps, [.init(50, 90), .init(95, 100)])!, at: now)
+    now = run(c, now, 1)
+    #expect(f.targets == [7400, 7400])
+}
+
+@Test func aCurveStartsFromWhatTheFansDoAlready() {
+    let (f, _, c) = rig()
+    f.temperature = 70
+    c.set(Level(85), at: 0)
+    var now = run(c, 0, 5)
+    #expect(f.targets[0] == 7100)
+    c.follow(line, at: now)
+    #expect(f.targets[0] >= 6900)
+    now = run(c, now, 10)
+    #expect((5700...6000).contains(f.targets[0]))
+    now = run(c, now, 60)
+    #expect(f.targets[0] == 2720)
+}
+
+@Test func aCurveDoesNotDropFansThatMacOSHasTurningFaster() {
+    let (f, _, c) = rig()
+    f.yields = 0
+    f.temperature = 60
+    c.follow(line, at: 0)
+    f.targets = [7000, 7400]
+    f.temperature = 70
+    var now = 0.0
+    while !f.modes.contains(1) || c.state == .watching { now += 0.5; c.renew(at: now); c.tick(at: now) }
+    #expect(f.modes == [1, 1] && f.targets[0] >= 7000 && f.unmarkedWrites == 0)
+    now = run(c, now, 2)
+    #expect(f.targets[0] >= 7000)
+    _ = run(c, now, 100)
+    #expect(f.targets[0] < 3000)
 }

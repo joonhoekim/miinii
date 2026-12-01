@@ -140,7 +140,7 @@ private struct Place {
 
 @MainActor @Test func theFansMenuFollowsTheHelper() throws {
     let h = Helper(), place = try Place()
-    let levels = ["Automatic", "Raised  40%", "Strong  70%", "Full  100%", "When Hot: Full Speed", "When Hot: Give Back to macOS"]
+    let levels = ["Automatic", "Gentle", "Linear", "Steps", "Edit Curves…", "Raised  40%", "Strong  70%", "Full  100%", "Other…", "When Hot: Full Speed", "When Hot: Give Back to macOS"]
     h.running = false
     #expect(titles(h, place).fans == ["The fan helper is not installed", "Install Fan Helper…"])
     try place.install()

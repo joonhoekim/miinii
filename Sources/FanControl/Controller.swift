@@ -6,6 +6,7 @@ public protocol FanHardware: AnyObject {
     func setMode(_ fan: Int, _ mode: Int) -> Bool
     func range(_ fan: Int) -> ClosedRange<Double>?
     func target(_ fan: Int) -> Double?
+    func actual(_ fan: Int) -> Double?
     func setTarget(_ fan: Int, _ rpm: Double) -> Bool
     /// Whether the chip has the switch that makes macOS give up the fans, and with them managing the
     /// temperature.
@@ -23,9 +24,19 @@ public protocol Marker: AnyObject {
     func clear()
 }
 
-/// The shares of the fans' range that may be asked for.
-public enum Level: Int, CaseIterable, Sendable {
-    case raised = 40, strong = 70, full = 100
+/// A share of the fans' range.
+public struct Level: Equatable, Sendable {
+    public static let raised = Level(40), strong = Level(70), full = Level(100)
+    public static let presets = [raised, strong, full]
+    /// What may be asked for as a fixed speed.
+    public static let fixed = 10...100
+    public let rawValue: Int
+
+    init(_ percent: Int) { rawValue = min(max(percent, 0), 100) }
+    public init?(rawValue: Int) {
+        guard Self.fixed.contains(rawValue) else { return nil }
+        self.init(rawValue)
+    }
 }
 
 /// What to do once it is hot all the same.
@@ -46,12 +57,21 @@ public enum Reason: String, Sendable {
     /// Nobody renewed the request.
     case lease
     case sleep
+    /// While following a curve: the temperature cannot be read.
+    case blind
+    /// While following a curve: the fans do not reach the speed they were set to.
+    case stalled
 }
 
 /// Holds the fans while asked to, and gives them back whenever anything is amiss.
 /// Times are seconds on a clock that goes on while the machine sleeps.
 public final class Controller {
-    public enum State: Equatable, Sendable { case auto, taking(Level), holding(Level), releasing }
+    public enum State: Equatable, Sendable {
+        case auto
+        /// A curve is followed and it is too cool for it: the fans are macOS's.
+        case watching
+        case taking(Level), holding(Level), releasing
+    }
 
     static let lease = 10.0
     static let takeoverLimit = 20.0
@@ -63,6 +83,12 @@ public final class Controller {
     static let calm = 10.0
     /// A hot spot's reading jumps about; this many in a row count.
     static let hotReadings = 3
+    /// Degrees below a curve's start, and for how long, before the fans go back to macOS.
+    static let margin = 5.0
+    static let coolFor = 30.0
+    /// How far behind a fan may stay, as a share of its range, and for how long.
+    static let behind = 0.25
+    static let stallLimit = 20.0
 
     public private(set) var state = State.auto
     public private(set) var reason: Reason?
@@ -78,6 +104,10 @@ public final class Controller {
     private var policy = HeatPolicy.release
     private var calmSince: Double?
     private var asleep = false
+    private var curve: Curve?
+    private var follower = Follower()
+    private var coolSince: Double?
+    private var behindSince: Double?
     /// The fans are all the way up for the heat, above the level asked for.
     public private(set) var boosted = false
 
@@ -93,42 +123,89 @@ public final class Controller {
 
     public func set(_ level: Level, _ policy: HeatPolicy = .release, at now: Double) {
         renewed = now
+        // Nothing is held while watching.
+        if state == .watching { state = .auto }
+        let followed = curve != nil
+        curve = nil
         if state != .releasing { self.policy = policy }
         switch state {
         case .releasing: return
         case let .holding(old):
             let calmed = boosted && policy == .release
             if calmed { boosted = false }
+            hotCount = followed ? 0 : hotCount
+            tooHotCount = followed ? 0 : tooHotCount
             guard old != level || calmed else { return }
             state = .holding(level)
             missed = 0
             writeTargets(level)
         case .taking: state = .taking(level)
+        case .watching: return
         case .auto:
             guard !asleep else { return reason = .sleep }
             if latched, let t = hardware.temperature, t < Self.cooled { latched = false }
             guard !latched else { return reason = .hot }
             guard hardware.temperature.map({ $0 < limit }) == true else { return reason = .hot }
-            let held = (0..<hardware.fans).contains { hardware.mode($0) == 1 }
-            guard !held, !hardware.hasSwitch || hardware.unlocked == false else { return reason = .busy }
-            // On disk before anything is written to the SMC.
-            guard hardware.fans > 0, marker.set() else { return reason = .failed }
-            reason = nil
-            boosted = false
-            calmSince = nil
-            began = now
-            hotCount = 0
-            tooHotCount = 0
-            missed = 0
-            state = .taking(level)
+            guard take(level, at: now) else { return }
             tick(at: now)
         }
+    }
+
+    /// Follows the curve, holding the fans only while it is warm enough for it.
+    public func follow(_ new: Curve, at now: Double) {
+        renewed = now
+        guard state != .releasing else { return }
+        if state == .auto, asleep { return reason = .sleep }
+        guard let t = hardware.temperature else {
+            if state == .auto { reason = .blind } else { release(.blind) }
+            return
+        }
+        if curve == nil {
+            follower = Follower()
+            coolSince = nil
+            behindSince = nil
+            // Only fans that are held: what macOS does counts once they are taken.
+            if state != .auto { follower.start(from: share) }
+        }
+        curve = new
+        boosted = false
+        if state == .auto {
+            reason = nil
+            state = .watching
+            follower.feed(t, new, at: now)
+        }
+        tick(at: now)
+    }
+
+    private func take(_ level: Level, at now: Double) -> Bool {
+        let held = (0..<hardware.fans).contains { hardware.mode($0) == 1 }
+        guard !held, !hardware.hasSwitch || hardware.unlocked == false else { reason = .busy; return false }
+        // On disk before anything is written to the SMC.
+        guard hardware.fans > 0, marker.set() else { reason = .failed; return false }
+        reason = nil
+        boosted = false
+        calmSince = nil
+        coolSince = nil
+        behindSince = nil
+        began = now
+        hotCount = 0
+        tooHotCount = 0
+        missed = 0
+        state = .taking(level)
+        return true
     }
 
     public func renew(at now: Double) { renewed = now }
 
     public func release(_ why: Reason? = nil) {
+        curve = nil
         guard state != .auto else { return }
+        // Not through a release: there is nothing of ours to undo, only another program's.
+        if state == .watching {
+            reason = why
+            state = .auto
+            return
+        }
         if state != .releasing { reason = why }
         state = .releasing
         stepRelease()
@@ -143,6 +220,7 @@ public final class Controller {
         if state == .auto { return }
         if state == .releasing { return stepRelease() }
         if now - renewed > Self.lease { return release(.lease) }
+        if let curve { return tick(curve, at: now) }
         guard let t = hardware.temperature else { return heat() }
         hotCount = t >= Self.hot ? hotCount + 1 : 0
         tooHotCount = t >= limit ? tooHotCount + 1 : 0
@@ -159,7 +237,62 @@ public final class Controller {
         switch state {
         case let .taking(level): stepTake(level, now)
         case let .holding(level): stepHold(level)
+        case .auto, .watching, .releasing: break
+        }
+    }
+
+    /// A curve is at full speed by the time it is hot. Giving the fans back then would only slow them.
+    private func tick(_ curve: Curve, at now: Double) {
+        guard let t = hardware.temperature else { return release(.blind) }
+        follower.feed(t, curve, at: now)
+        let smooth = follower.smooth ?? t
+        let level = Level(Int(follower.percent.rounded()))
+        switch state {
         case .auto, .releasing: break
+        case .watching:
+            guard !asleep, smooth >= curve.start else { return }
+            guard take(level, at: now) else {
+                self.curve = nil
+                state = .auto
+                return
+            }
+            // Where macOS has them turning faster, they do not drop.
+            follower.start(from: share)
+            stepTake(Level(Int(follower.percent.rounded())), now)
+        case .taking:
+            state = .taking(level)
+            stepTake(level, now)
+        case let .holding(old):
+            coolSince = smooth < curve.start - Self.margin ? coolSince ?? now : nil
+            if let since = coolSince, now - since >= Self.coolFor {
+                // Still followed: watched again once the release is confirmed.
+                state = .releasing
+                return stepRelease()
+            }
+            // What was written a tick ago, as a target takes a moment to read back.
+            stepHold(old)
+            guard case .holding = state else { return }
+            if old != level {
+                state = .holding(level)
+                writeTargets(level)
+            }
+            behindSince = lags(level) ? behindSince ?? now : nil
+            if let since = behindSince, now - since >= Self.stallLimit { release(.stalled) }
+        }
+    }
+
+    /// How fast the fans are set to turn now, as a share of their range.
+    private var share: Double {
+        (0..<hardware.fans).compactMap { fan in
+            guard let range = hardware.range(fan), let target = hardware.target(fan) else { return nil }
+            return (target - range.lowerBound) / (range.upperBound - range.lowerBound) * 100
+        }.max() ?? 0
+    }
+
+    private func lags(_ level: Level) -> Bool {
+        (0..<hardware.fans).contains { fan in
+            guard let range = hardware.range(fan), let want = rpm(fan, level), let is_ = hardware.actual(fan) else { return true }
+            return want - is_ > (range.upperBound - range.lowerBound) * Self.behind
         }
     }
 
@@ -222,7 +355,7 @@ public final class Controller {
         if done {
             marker.clear()
             boosted = false
-            state = .auto
+            state = curve == nil ? .auto : .watching
         }
     }
 }

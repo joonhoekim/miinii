@@ -60,8 +60,21 @@ helper before deleting the app. From the terminal, the same is
     scripts/install-fand.sh               # build, and install or replace
     scripts/install-fand.sh --uninstall
 
-Automatic leaves the fans to macOS. The other choices are shares of the range between a fan's lowest and highest speed. What
-happens once it is hot all the same is a choice too:
+Automatic leaves the fans to macOS. Otherwise they follow a curve or turn at a fixed speed. Percentages are shares of the range
+between a fan's lowest and highest speed.
+
+### Curves
+
+A curve gives a speed for each CPU temperature, in straight lines or in steps. Below its first point the fans are left to macOS,
+and they go back to it some time after the chip has cooled, so they can stop. Spikes are evened out, and the fans slow down more
+gradually than they speed up. Three curves are there to begin with; Edit Curves… changes, copies, renames and deletes them.
+
+Every curve ends at full speed below what is too hot. The fans are therefore **not** given back for heat, which would only slow
+them down.
+
+### Fixed speeds
+
+Raised, Strong, Full or any other share. What happens once it is hot all the same is a choice:
 
 - **When Hot: Full Speed** (default): all the way up, and back to what was chosen once it has cooled. At a higher limit the fans
   go back to macOS.
@@ -75,12 +88,13 @@ On many chips a key (`Ftst`) has to be set before macOS lets go of the fans. If 
 are. So the helper gives them back
 
 - when the app stops renewing its request, quits or crashes
-- when it gets too hot, or the temperature cannot be read
+- when it gets too hot at a fixed speed, or the temperature cannot be read
+- when a curve's first point is well above the temperature for some time, or the fans do not reach the speed it asks for
 - before the Mac sleeps, and when the helper stops. If it is killed, launchd starts it again, and that is the first thing it does
 - when macOS takes the fans, or the speed set does not take
 
-What it wrote is read back before it counts as given back. The helper takes a few fixed requests only, from root and from the
-user at the console, and no speeds or keys.
+What it wrote is read back before it counts as given back. The helper takes a few requests only, from root and from the
+user at the console: a share of the range, or a curve that rises and ends at full speed. No speeds or keys.
 
 ## Development
 

@@ -12,6 +12,7 @@ public final class Service {
     public func handle(_ line: String, at now: Double) -> String {
         switch Wire.parse(line) {
         case let .set(level, policy): controller.set(level, policy, at: now)
+        case let .curve(curve): controller.follow(curve, at: now)
         case .renew: controller.renew(at: now)
         case .auto: controller.release()
         case .status: break

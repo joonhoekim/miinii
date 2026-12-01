@@ -1,11 +1,11 @@
 import Darwin
 
-/// One line each way on a Unix socket: "set 40 boost", "renew", "auto" or "status", answered by the
+/// One line each way on a Unix socket: "set 40 boost", "curve line 65:0,90:100", "renew", "auto" or "status", answered by the
 /// state and, where there is one, the level or why the fans were given back.
 public enum Wire {
     public static let path = "/var/run/miinii-fand.sock"
 
-    public enum Request: Equatable { case set(Level, HeatPolicy), renew, auto, status }
+    public enum Request: Equatable { case set(Level, HeatPolicy), curve(Curve), renew, auto, status }
 
     public static func parse(_ line: String) -> Request? {
         let words = line.split(whereSeparator: \.isWhitespace)
@@ -13,6 +13,8 @@ public enum Wire {
         case "set" where words.count == 3:
             guard let level = Int(words[1]).flatMap(Level.init), let policy = HeatPolicy(rawValue: String(words[2])) else { return nil }
             return .set(level, policy)
+        case "curve" where words.count == 3:
+            return Curve(shape: words[1], points: words[2]).map(Request.curve)
         case "renew" where words.count == 1: return .renew
         case "auto" where words.count == 1: return .auto
         case "status" where words.count == 1: return .status
@@ -23,6 +25,7 @@ public enum Wire {
     public static func reply(_ c: Controller) -> String {
         switch c.state {
         case .auto: c.reason.map { "auto \($0.rawValue)" } ?? "auto"
+        case .watching: "watching"
         case let .taking(level): "taking \(level.rawValue)"
         case let .holding(level): "holding \(level.rawValue)" + (c.boosted ? " boosted" : "")
         case .releasing: "releasing"
@@ -47,7 +50,7 @@ public enum Wire {
     }
 
     public static func receive(_ fd: Int32) -> String? {
-        var buffer = [UInt8](repeating: 0, count: 64)
+        var buffer = [UInt8](repeating: 0, count: 256)
         let n = read(fd, &buffer, buffer.count)
         return n > 0 ? String(decoding: buffer[..<n], as: UTF8.self) : nil
     }

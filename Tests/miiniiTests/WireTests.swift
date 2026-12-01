@@ -62,7 +62,7 @@ private func serve(_ path: String, _ body: @escaping @Sendable (Int32) -> Void) 
 
 @Test func everyStateHasAReply() {
     let fake = FakeSMC.machine(), c = Controller(SMCFans(fake.smc()), MemoryMarker())
-    for level in Level.allCases { #expect(Wire.parse("set \(level.rawValue) boost") == .set(level, .boost)) }
+    for level in Level.presets { #expect(Wire.parse("set \(level.rawValue) boost") == .set(level, .boost)) }
     for policy in HeatPolicy.allCases { #expect(Wire.parse("set 40 \(policy.rawValue)") == .set(.raised, policy)) }
     #expect(Wire.reply(c) == "auto")
     c.willSleep()
