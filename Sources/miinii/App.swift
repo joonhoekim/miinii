@@ -14,6 +14,7 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sample = Sample()
     private var asleep = false
     private let fans = FanClient()
+    private let installer = HelperInstaller()
 
     private var period: Int {
         let saved = defaults.integer(forKey: "period")
@@ -161,7 +162,9 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let speeds = fans.speeds() else { return }
         let item = menu.addItem(withTitle: "Fans  \(speeds)", action: nil, keyEquivalent: "")
         let choices = NSMenu()
-        if let note = fans.refresh() {
+        let note = fans.refresh()
+        let state = installer.state
+        if let note = installer.note(state, running: fans.available) ?? note {
             choices.addItem(withTitle: note, action: nil, keyEquivalent: "").isEnabled = false
         }
         if fans.available {
@@ -181,6 +184,16 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 entry.state = fans.policy == policy ? .on : .off
             }
         }
+        if let state, !installer.busy {
+            if choices.numberOfItems > 0 { choices.addItem(.separator()) }
+            switch state {
+            case .missing: add(to: choices, "Install Fan Helper…", #selector(installHelper))
+            case .outdated: add(to: choices, "Update Fan Helper…", #selector(installHelper))
+            case .current where !fans.available: add(to: choices, "Reinstall Fan Helper…", #selector(installHelper))
+            case .current: break
+            }
+            if state != .missing { add(to: choices, "Uninstall Fan Helper…", #selector(uninstallHelper)) }
+        }
         item.submenu = choices
         menu.addItem(.separator())
     }
@@ -189,6 +202,46 @@ final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func chooseHeatPolicy(_ sender: NSMenuItem) {
         if let policy = (sender.representedObject as? String).flatMap(HeatPolicy.init) { fans.policy = policy }
+    }
+
+    @objc private func installHelper() {
+        guard ask("Install the fan helper?", """
+            Setting the fans needs a small background program that runs as root. It is installed in \
+            \(HelperInstaller.directory) and started by launchd, and can be removed from this menu.
+
+            While it holds the fans, macOS does not manage the temperature. The helper gives them back when \
+            miinii quits, before sleep and when it gets too hot. Do not use it with another fan control program.
+            """, button: "Install") else { return }
+        run { self.installer.install($0) }
+    }
+
+    @objc private func uninstallHelper() {
+        guard ask("Remove the fan helper?", "The fans go back to macOS and can no longer be set from miinii.",
+                  button: "Remove") else { return }
+        run { self.installer.uninstall($0) }
+    }
+
+    private func run(_ work: (@escaping @MainActor (String?) -> Void) -> Void) {
+        fans.choose(nil)
+        work { failure in
+            guard let failure else { return }
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "The fan helper could not be changed"
+            alert.informativeText = failure
+            NSApp.activate()
+            alert.runModal()
+        }
+    }
+
+    private func ask(_ title: String, _ text: String, button: String) -> Bool {
+        let alert = NSAlert()
+        alert.messageText = title
+        alert.informativeText = text
+        alert.addButton(withTitle: button)
+        alert.addButton(withTitle: "Cancel")
+        NSApp.activate()
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func applicationWillTerminate(_ notification: Notification) { fans.choose(nil) }

@@ -52,7 +52,7 @@ final class FanClient {
     func refresh() -> String? {
         let reply = Wire.ask("status")
         available = reply != nil
-        guard let reply else { return "Fan helper is not running" }
+        guard let reply else { return nil }
         if level != nil { take(reply) }
         if reply.first == "taking" { return "Taking over the fans…" }
         if reply.last == "boosted" { return "Hot: full speed" }
@@ -80,6 +80,7 @@ final class FanClient {
     private func take(_ reply: [String]?) {
         guard let level else { return }
         guard let reply else { return drop("The fan helper does not answer") }
+        if reply.first == "invalid" { return drop("The fan helper is another version") }
         guard reply.first == "auto" else { return }
         switch reply.dropFirst().first.flatMap(Reason.init) {
         // Woken up, or held up for longer than the lease: what was asked for still holds.

@@ -4,8 +4,11 @@ cd "$(dirname "$0")/.."
 swift build -c release
 app=dist/miinii.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
-cp "$(swift build -c release --show-bin-path)/miinii" "$app/Contents/MacOS/"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Helpers" "$app/Contents/Resources"
+products=$(swift build -c release --show-bin-path)
+cp "$products/miinii" "$app/Contents/MacOS/"
+cp "$products/miinii-fand" "$app/Contents/Helpers/"
+cp scripts/fand-root.sh "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -19,6 +22,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
   <key>LSUIElement</key><true/>
 </dict></plist>
 PLIST
-strip -x "$app/Contents/MacOS/miinii"
+strip -x "$app/Contents/MacOS/miinii" "$app/Contents/Helpers/miinii-fand"
+# Always ad hoc: a certificate signs the time too, and the app would see an update in every build.
+codesign --force --sign - --identifier io.github.joonhoekim.miinii-fand "$app/Contents/Helpers/miinii-fand"
 codesign --force --sign "${MAC_SIGN_ID:--}" "$app"
 echo "built $app"

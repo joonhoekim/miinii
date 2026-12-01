@@ -37,9 +37,12 @@ CPU(사용량·온도), RAM, SSD, 네트워크를 테두리 하나에 모아 보
 팬이 있는 Mac에서 메뉴의 Fans로 단계를 고른다. Automatic은 macOS에 맡기고, 나머지는 팬의 최소–최대 RPM 사이의 비율이다.
 
 SMC 쓰기에는 root가 필요해서, 앱과 별도로 `miinii-fand`를 LaunchDaemon으로 설치한다. 없으면 RPM만 보인다.
-다른 팬 제어 프로그램과 함께 쓰지 않는다.
+Fans 메뉴의 Install Fan Helper…에서 관리자 암호를 넣으면 설치된다. 업데이트와 제거도 같은 메뉴에 있다.
+앱을 지우기 전에 Uninstall Fan Helper…로 먼저 제거한다. 다른 팬 제어 프로그램과 함께 쓰지 않는다.
 
-    scripts/install-fand.sh               # 설치하거나 새로 빌드해 교체
+터미널에서는 다음으로 같은 일을 한다.
+
+    scripts/install-fand.sh               # 빌드해서 설치하거나 교체
     scripts/install-fand.sh --uninstall
 
 그래도 뜨거워지면 어떻게 할지 메뉴에서 고른다.
@@ -66,6 +69,8 @@ M1–M4에서는 macOS가 팬을 놓게 하는 SMC 키(`Ftst`)를 먼저 켜야 
 | `Readings.swift` | 값을 표시할 글자로 변환 |
 | `Drawing.swift` | 테두리와 아이콘 그리기 |
 | `FanClient.swift` | helper에 요청하고 갱신 |
+| `HelperInstaller.swift` | 앱에 든 helper의 설치와 제거 |
+| `scripts/fand-root.sh` | 설치 중 root로 도는 부분. 메뉴와 터미널이 함께 쓴다 |
 | `App.swift` | status item, 메뉴, 타이머 |
 
 status item은 이미지가 바뀔 때마다 AppKit이 다시 그리는 비용이 크다. 그래서 표시할 글자가 같으면
