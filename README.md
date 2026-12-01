@@ -72,6 +72,11 @@ gradually than they speed up. Three curves are there to begin with; Edit Curvesâ
 Every curve ends at full speed below what is too hot. The fans are therefore **not** given back for heat, which would only slow
 them down.
 
+### At the next launch
+
+The app goes on with the curve or speed chosen last, also after a restart of the Mac. When it quits, the fans go back to macOS;
+the choice is forgotten only by choosing Automatic.
+
 ### Fixed speeds
 
 Raised, Strong, Full or any other share. What happens once it is hot all the same is a choice:

@@ -87,12 +87,18 @@ func presetsThatMakeNoSenseAreTheDefaults(saved: String) {
 @MainActor private final class Helper {
     var replies: [String: String] = ["curve": "watching", "renew": "watching", "status": "watching", "set": "holding 70"]
     var asked: [String] = []
-    lazy var client = FanClient(fans: SMCFans(FakeSMC.machine().smc()), defaults: settings()) { [unowned self] line in
+    var running = true
+    let defaults = settings()
+    lazy var client = launch()
+    /// As the app does when it starts: another client, the same settings.
+    func launch() -> FanClient { FanClient(fans: SMCFans(FakeSMC.machine().smc()), defaults: defaults) { [unowned self] line in
         MainActor.assumeIsolated {
             self.asked.append(line)
+            guard self.running else { return nil }
             return (self.replies[String(line.split(separator: " ")[0])] ?? "auto").split(separator: " ").map(String.init)
         }
-    }
+    } }
+    func relaunch() { client.pause(); asked = []; client = launch(); client.resume() }
 }
 
 @MainActor @Test func theClientFollowsACurve() {
@@ -170,4 +176,104 @@ func presetsThatMakeNoSenseAreTheDefaults(saved: String) {
         #expect(input.value == value)
     }
     #expect(Level(rawValue: 9) == nil && Level(rawValue: 101) == nil && Level(rawValue: 55)?.rawValue == 55)
+}
+
+// MARK: Across launches
+
+@MainActor @Test func theChoiceIsKeptAcrossLaunches() {
+    let h = Helper()
+    h.client.follow("Steps")
+    h.client.pause()
+    #expect(h.asked.last == "auto" && h.client.curve == nil)
+    h.relaunch()
+    #expect(h.client.curve == "Steps" && h.asked.contains("curve steps 80:70,90:100"))
+    h.client.choose(Level(rawValue: 55))
+    h.relaunch()
+    #expect(h.client.level?.rawValue == 55 && h.client.curve == nil && h.asked.contains("set 55 boost"))
+    h.client.choose(nil)
+    h.relaunch()
+    #expect(h.client.level == nil && h.client.curve == nil && h.asked.isEmpty)
+}
+
+@MainActor @Test func fansGivenBackAreTakenAgainAtTheNextLaunch() {
+    let h = Helper()
+    h.client.follow("Gentle")
+    h.replies["renew"] = "auto busy"
+    h.client.renew()
+    #expect(h.client.curve == nil)
+    h.relaunch()
+    #expect(h.client.curve == "Gentle")
+}
+
+@MainActor @Test func itWaitsForAHelperThatStartsLater() {
+    let h = Helper()
+    h.client.follow("Gentle")
+    h.running = false
+    h.relaunch()
+    #expect(h.client.curve == nil && h.asked == ["status"])
+    h.client.retry()
+    h.running = true
+    h.replies["status"] = "releasing"
+    h.client.retry()
+    #expect(h.client.curve == nil && !h.asked.contains { $0.hasPrefix("curve") })
+    h.replies["status"] = "auto"
+    h.client.retry()
+    #expect(h.client.curve == "Gentle" && h.asked.last?.hasPrefix("curve") == true)
+    let asked = h.asked.count
+    h.client.retry()
+    #expect(h.asked.count == asked)
+}
+
+@MainActor @Test func itDoesNotWaitForever() {
+    let h = Helper()
+    h.client.follow("Gentle")
+    h.running = false
+    h.relaunch()
+    for _ in 0..<100 { h.client.retry() }
+    #expect(h.asked.count < 50)
+    h.running = true
+    h.client.retry()
+    #expect(h.client.curve == nil)
+    h.relaunch()
+    #expect(h.client.curve == "Gentle")
+}
+
+@MainActor @Test func choosingEndsTheWaiting() {
+    for way in 0..<3 {
+        let h = Helper()
+        h.client.follow("Gentle")
+        h.running = false
+        h.relaunch()
+        switch way {
+        case 0: h.client.choose(nil)
+        case 1: h.client.choose(.strong)
+        default: h.client.pause()
+        }
+        h.running = true
+        h.asked = []
+        h.client.retry()
+        #expect(h.asked.isEmpty && h.client.curve == nil)
+    }
+}
+
+@MainActor @Test func aRenamedCurveIsStillTheChoice() {
+    let h = Helper()
+    h.client.follow("Gentle")
+    h.running = false
+    h.relaunch()
+    #expect(h.client.presets.rename("Gentle", "a:b"))
+    h.client.curveRenamed("Gentle", "a:b")
+    h.running = true
+    h.client.retry()
+    #expect(h.client.curve == "a:b")
+    h.relaunch()
+    #expect(h.client.curve == "a:b")
+}
+
+@MainActor @Test(arguments: ["", "curve", "curve:", "curve:gone", "fixed:", "fixed:5", "fixed:x", "other:40"])
+func aChoiceThatMakesNoSenseIsAutomatic(saved: String) {
+    let h = Helper()
+    h.defaults.set(saved, forKey: "fanChoice")
+    h.client.resume()
+    #expect(h.asked.isEmpty && h.client.curve == nil && h.client.level == nil && h.defaults.string(forKey: "fanChoice") == nil)
 }

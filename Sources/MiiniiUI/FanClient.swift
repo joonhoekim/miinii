@@ -22,7 +22,8 @@ extension HeatPolicy {
     }
 }
 
-/// Asks the helper for a fan level and keeps asking while it is wanted. Not kept across launches.
+/// Asks the helper for a fan level and keeps asking while it is wanted.
+/// What was chosen last is kept across launches, until Automatic is chosen.
 @MainActor
 final class FanClient {
     private(set) var level: Level?
@@ -35,6 +36,9 @@ final class FanClient {
     private let ask: (String) -> [String]?
     private var timer: Timer?
     private var note: String?
+    private static let retries = 40
+    private var waiting: Timer?
+    private var tries = 0
 
     init(fans: SMCFans? = SMC().map(SMCFans.init), defaults: UserDefaults = .standard,
          ask: @escaping (String) -> [String]? = { Wire.ask($0) }) {
@@ -44,7 +48,6 @@ final class FanClient {
         self.ask = ask
     }
 
-    /// Kept across launches, unlike the level.
     var policy: HeatPolicy {
         get { defaults.string(forKey: "fanHeat").flatMap(HeatPolicy.init) ?? .boost }
         set {
@@ -83,12 +86,16 @@ final class FanClient {
     }
 
     func choose(_ new: Level?) {
+        saved = new.map { "fixed:\($0.rawValue)" }
+        stopWaiting()
         guard new != nil || level != nil || curve != nil else { return }
         begin(level: new, curve: nil)
     }
 
     func follow(_ name: String) {
         guard presets[name] != nil else { return }
+        saved = "curve:" + name
+        stopWaiting()
         begin(level: nil, curve: name)
     }
 
@@ -97,7 +104,68 @@ final class FanClient {
         if curve == name, let preset = presets[name] { take(request(preset)) }
     }
 
-    func curveRenamed(_ old: String, _ new: String) { if curve == old { curve = new } }
+    func curveRenamed(_ old: String, _ new: String) { if curve == old { curve = new }
+        if pending?.name == old { pending?.name = new }
+        if saved == "curve:" + old { saved = "curve:" + new }
+    }
+
+    private var saved: String? {
+        get { defaults.string(forKey: "fanChoice") }
+        set { defaults.set(newValue, forKey: "fanChoice") }
+    }
+
+    /// Gives the fans back and keeps the choice, for when the app quits or the helper is changed.
+    func pause() {
+        stopWaiting()
+        if level != nil || curve != nil { begin(level: nil, curve: nil) }
+    }
+
+    /// Goes on with what was chosen last. The helper may start after the app, or still be giving back
+    /// the fans of one that was killed.
+    func resume() {
+        stopWaiting()
+        guard let saved, level == nil, curve == nil else { return }
+        let parts = saved.split(separator: ":", maxSplits: 1).map(String.init)
+        let level = parts.count == 2 && parts[0] == "fixed" ? Int(parts[1]).flatMap(Level.init) : nil
+        let name = parts.count == 2 && parts[0] == "curve" && presets[parts[1]] != nil ? parts[1] : nil
+        guard level != nil || name != nil else { self.saved = nil; return }
+        tries = 0
+        if !tryResume(level, name) {
+            note = "Waiting for the fan helper"
+            let timer = Timer(timeInterval: 3, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated { self?.retry() }
+            }
+            timer.tolerance = 0.5
+            RunLoop.main.add(timer, forMode: .common)
+            waiting = timer
+            pending = (level, name)
+        }
+    }
+
+    private var pending: (level: Level?, name: String?)?
+
+    func retry() {
+        guard let pending else { return }
+        tries += 1
+        if tryResume(pending.level, pending.name) { return stopWaiting(keepNote: true) }
+        if tries >= Self.retries {
+            stopWaiting()
+            note = "The fan helper does not answer"
+        }
+    }
+
+    private func tryResume(_ level: Level?, _ name: String?) -> Bool {
+        guard let reply = ask("status"), reply.first != "releasing" else { return false }
+        begin(level: level, curve: name)
+        return true
+    }
+
+    private func stopWaiting(keepNote: Bool = false) {
+        if pending != nil, !keepNote { note = nil }
+        waiting?.invalidate()
+        waiting = nil
+        pending = nil
+    }
 
     private func begin(level new: Level?, curve name: String?) {
         note = nil

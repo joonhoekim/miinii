@@ -55,6 +55,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.setAccessibilityLabel("miinii")
         tick()
         schedule()
+        fans.resume()
     }
 
     private func schedule() {
@@ -264,8 +265,9 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func run(_ work: (@escaping @MainActor (String?) -> Void) -> Void) {
-        fans.choose(nil)
+        fans.pause()
         work { failure in
+            self.fans.resume()
             guard let failure else { return }
             let alert = NSAlert()
             alert.alertStyle = .warning
@@ -286,7 +288,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
-    public func applicationWillTerminate(_ notification: Notification) { fans.choose(nil) }
+    public func applicationWillTerminate(_ notification: Notification) { fans.pause() }
 
     @objc private func openMonitor() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))
