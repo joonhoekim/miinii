@@ -1,20 +1,21 @@
 import Darwin
 
 /// One line each way on a Unix socket: "set 40 boost", "curve line 65:0,90:100", "renew", "auto" or "status", answered by the
-/// state and, where there is one, the level or why the fans were given back.
+/// state and, where there is one, the level or why the fans were given back. "stay" after a speed or a curve: not given back
+/// for heat, unless the policy is to.
 public enum Wire {
     public static let path = "/var/run/miinii-fand.sock"
 
-    public enum Request: Equatable { case set(Level, HeatPolicy), curve(Curve), renew, auto, status }
+    public enum Request: Equatable { case set(Level, HeatPolicy, stay: Bool = false), curve(Curve, stay: Bool = false), renew, auto, status }
 
     public static func parse(_ line: String) -> Request? {
         let words = line.split(whereSeparator: \.isWhitespace)
         switch words.first {
-        case "set" where words.count == 3:
+        case "set" where words.count == 3 || words.count == 4 && words[3] == "stay":
             guard let level = Int(words[1]).flatMap(Level.init), let policy = HeatPolicy(rawValue: String(words[2])) else { return nil }
-            return .set(level, policy)
-        case "curve" where words.count == 3:
-            return Curve(shape: words[1], points: words[2]).map(Request.curve)
+            return .set(level, policy, stay: words.count == 4)
+        case "curve" where words.count == 3 || words.count == 4 && words[3] == "stay":
+            return Curve(shape: words[1], points: words[2]).map { .curve($0, stay: words.count == 4) }
         case "renew" where words.count == 1: return .renew
         case "auto" where words.count == 1: return .auto
         case "status" where words.count == 1: return .status

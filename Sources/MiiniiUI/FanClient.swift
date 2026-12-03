@@ -18,6 +18,7 @@ extension HeatPolicy {
         switch self {
         case .boost: "When Hot: Full Speed"
         case .release: "When Hot: Give Back to macOS"
+        case .keep: "When Hot: Keep the Speed"
         }
     }
 }
@@ -56,11 +57,22 @@ final class FanClient {
         }
     }
 
-    private func request(_ level: Level) -> [String]? { ask("set \(level.rawValue) \(policy.rawValue)") }
+    /// Whether the helper keeps the fans even when too hot, unless the policy is to give them back.
+    var stays: Bool {
+        get { defaults.bool(forKey: "fanStayWhenHot") }
+        set {
+            defaults.set(newValue, forKey: "fanStayWhenHot")
+            if level != nil || curve != nil { take(request()) }
+        }
+    }
+
+    private var stay: String { stays ? " stay" : "" }
+
+    private func request(_ level: Level) -> [String]? { ask("set \(level.rawValue) \(policy.rawValue)\(stay)") }
 
     var temperature: Double? { fans?.temperature }
 
-    private func request(_ preset: Preset) -> [String]? { ask("curve \(preset.curve.text)") }
+    private func request(_ preset: Preset) -> [String]? { ask("curve \(preset.curve.text)\(stay)") }
 
     /// What is wanted now, asked for anew.
     private func request() -> [String]? { level.map { request($0) } ?? curve.flatMap { presets[$0] }.flatMap { request($0) } }

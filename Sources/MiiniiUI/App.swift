@@ -255,6 +255,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 entry.representedObject = policy.rawValue
                 entry.state = fans.policy == policy ? .on : .off
             }
+            add(to: choices, "Give Back to macOS When Too Hot", #selector(toggleGiveBack)).state = fans.stays ? .off : .on
         }
         if let state, !installer.busy {
             if choices.numberOfItems > 0 { choices.addItem(.separator()) }
@@ -292,6 +293,15 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func chooseHeatPolicy(_ sender: NSMenuItem) {
         if let policy = (sender.representedObject as? String).flatMap(HeatPolicy.init) { fans.policy = policy }
+    }
+
+    @objc private func toggleGiveBack() {
+        if fans.stays { return fans.stays = false }
+        guard ask("Keep the fans even when too hot?", """
+            Curves that end below full speed, Keep the Speed and Full Speed then hold the fans however hot the chip \
+            gets, and macOS does not manage the temperature. Only When Hot: Give Back to macOS still gives them back.
+            """, button: "Keep the Fans") else { return }
+        fans.stays = true
     }
 
     @objc private func installHelper() {

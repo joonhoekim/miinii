@@ -11,7 +11,7 @@ final class CurveView: NSView {
     var onChange: ((_ final: Bool) -> Void)?
     var onSelect: (() -> Void)?
     private var dragging: Int?
-    private let temperatures = 35.0...100.0
+    private let temperatures = 35.0...120.0
 
     override var acceptsFirstResponder: Bool { true }
     override var isOpaque: Bool { false }
@@ -76,7 +76,7 @@ final class CurveView: NSView {
     override func draw(_ dirty: NSRect) {
         let small: [NSAttributedString.Key: Any] = [.font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .regular),
                                                     .foregroundColor: NSColor.secondaryLabelColor]
-        for t in stride(from: 40, through: 100, by: 10) {
+        for t in stride(from: 40, through: 110, by: 10) {
             let x = place(Double(t), 0).x
             NSColor.separatorColor.setStroke()  // drawing text changes it
             NSBezierPath.strokeLine(from: NSPoint(x: x, y: area.minY), to: NSPoint(x: x, y: area.maxY))
@@ -97,9 +97,20 @@ final class CurveView: NSView {
             if preset.shape == .steps { line.line(to: place(Double(b.temperature), Double(a.percent))) }
             line.line(to: place(Double(b.temperature), Double(b.percent)))
         }
-        line.line(to: place(temperatures.upperBound, 100))
+        // One that ends below full speed goes back to macOS once it is too hot.
+        let end = preset.curve.full ? temperatures.upperBound : Controller.tooHot
+        line.line(to: place(end, Double(points[points.count - 1].percent)))
         NSColor.controlAccentColor.setStroke()
         line.stroke()
+        if !preset.curve.full {
+            let back = NSBezierPath()
+            back.setLineDash([4, 4], count: 2, phase: 0)
+            back.move(to: place(end, 0))
+            back.line(to: place(end, 100))
+            NSColor.tertiaryLabelColor.setStroke()
+            back.stroke()
+            ("macOS" as NSString).draw(at: NSPoint(x: place(end, 0).x + 4, y: area.maxY - 16), withAttributes: small)
+        }
         // Left of the first point macOS has the fans.
         let first = place(Double(points[0].temperature), 0)
         let dash = NSBezierPath()

@@ -5,11 +5,11 @@ import Testing
 
 private func curve(_ shape: Curve.Shape, _ points: (Int, Int)...) -> Curve? { Curve(shape, points.map { .init($0.0, $0.1) }) }
 
-@Test func curvesThatWouldKeepTheFansSlowAreRefused() {
-    #expect(curve(.line, (40, 0), (95, 100)) != nil)
+@Test func curvesThatMakeNoSenseAreRefused() {
+    #expect(curve(.line, (40, 0), (110, 100))?.full == true)
+    #expect(curve(.line, (65, 0), (90, 99))?.full == false && curve(.line, (65, 0), (90, 0)) != nil)
     #expect(curve(.line, (65, 100)) == nil && Curve(.line, []) == nil)
-    #expect(curve(.line, (65, 0), (90, 99)) == nil)  // never full
-    #expect(curve(.line, (65, 0), (96, 100)) == nil)  // full too late
+    #expect(curve(.line, (65, 0), (111, 100)) == nil)
     #expect(curve(.line, (39, 0), (90, 100)) == nil)
     #expect(curve(.line, (65, 50), (70, 40), (90, 100)) == nil)
     #expect(curve(.line, (65, 0), (65, 100)) == nil && curve(.line, (70, 0), (65, 100)) == nil)
@@ -29,14 +29,15 @@ private func curve(_ shape: Curve.Shape, _ points: (Int, Int)...) -> Curve? { Cu
     let longest = Curve(.steps, (0..<8).map { .init(88 + $0, 100) })!
     #expect(Wire.parse("curve \(longest.text)") == .curve(longest) && longest.text.utf8.count < 200)
     for bad in ["curve", "curve line", "curve line 65:0", "curve bend 65:0,90:100", "curve line 65:0,90:100,", "curve line 65:0,,90:100",
-                "curve line 65:0:1,90:100", "curve line 65,90", "curve line a:0,90:100", "curve line 65:0,90:100 x", "curve line 65:0,90:50",
+                "curve line 65:0:1,90:100", "curve line 65,90", "curve line a:0,90:100", "curve line 65:0,90:100 x", "curve line 65:0,111:50",
                 "curve line 65:0,99999999999999999999:100", "curve line 65.5:0,90:100"] { #expect(Wire.parse(bad) == nil, "\(bad)") }
 }
 
 @Test func theShapesAskedFor() {
     let (gentle, linear, steps) = (Preset.defaults[0].curve, Preset.defaults[1].curve, Preset.defaults[2].curve)
-    #expect(gentle.start == 65 && linear.start == 65 && gentle.percent(at: 80) < linear.percent(at: 80) && gentle.percent(at: 90) == 100)
-    #expect(steps.start == 80 && steps.percent(at: 85) == 70 && steps.percent(at: 90) == 100)
+    #expect(gentle.start == 80 && linear.start == 80 && gentle.percent(at: 95) < linear.percent(at: 95) && gentle.percent(at: 105) == 100)
+    #expect(steps.start == 95 && steps.percent(at: 100) == 70 && steps.percent(at: 105) == 100)
+    #expect(Preset.defaults.allSatisfy { $0.curve.full })
 }
 
 /// Whatever is dragged, typed, added or removed, it stays a curve the helper takes.
@@ -56,9 +57,14 @@ private func curve(_ shape: Curve.Shape, _ points: (Int, Int)...) -> Curve? { Cu
 
 @Test func addingAndRemoving() {
     var preset = Preset.defaults[1]
-    #expect(preset.add(80, 40) == 1 && preset.points[1] == .init(80, 40) && preset.add(80, 50) == nil && preset.add(95, 100) == nil)
-    #expect(!preset.remove(2) && preset.remove(1) && !preset.remove(0) && preset.points.count == 2)
+    #expect(preset.add(90, 40) == 1 && preset.points[1] == .init(90, 40) && preset.add(90, 50) == nil && preset.add(105, 100) == nil)
+    #expect(preset.add(108, 50) == 3 && preset.points[3] == .init(108, 100))  // never slower than the point before
+    #expect(!preset.remove(4) && preset.remove(3) && preset.remove(1) && !preset.remove(0) && preset.points.count == 2)
     #expect(preset.add(50, 30) == 0 && preset.points[0] == .init(50, 0))
+    // The last point may be below full speed.
+    preset.move(2, to: 120, 60)
+    #expect(preset.points[2] == .init(110, 60) && !preset.curve.full)
+    #expect(preset.add(111, 70) == nil && preset.add(109, 10) == 2 && preset.points[2] == .init(109, 10))
 }
 
 private func settings() -> UserDefaults { UserDefaults(suiteName: "miinii-tests-\(UUID().uuidString)")! }
@@ -77,7 +83,7 @@ private func settings() -> UserDefaults { UserDefaults(suiteName: "miinii-tests-
     #expect(!presets.remove(presets.all[0].name))
 }
 
-@MainActor @Test(arguments: ["x", "[]", #"[{"name":"a","shape":"line","points":[{"temperature":65,"percent":0},{"temperature":90,"percent":50}]}]"#])
+@MainActor @Test(arguments: ["x", "[]", #"[{"name":"a","shape":"line","points":[{"temperature":65,"percent":50},{"temperature":90,"percent":40}]}]"#])
 func presetsThatMakeNoSenseAreTheDefaults(saved: String) {
     let d = settings()
     d.set(Data(saved.utf8), forKey: "fanCurves")
@@ -106,12 +112,12 @@ func presetsThatMakeNoSenseAreTheDefaults(saved: String) {
     h.client.follow("no such")
     #expect(h.asked.isEmpty && h.client.curve == nil)
     h.client.follow("Gentle")
-    #expect(h.asked == ["curve line 65:0,80:20,90:100"] && h.client.curve == "Gentle" && h.client.refresh() != nil)
+    #expect(h.asked == ["curve line 80:0,95:20,105:100"] && h.client.curve == "Gentle" && h.client.refresh() != nil)
     h.client.renew()
     #expect(h.asked.last == "renew" && h.client.curve == "Gentle")
     h.replies["renew"] = "auto sleep"
     h.client.renew()
-    #expect(h.asked.last == "curve line 65:0,80:20,90:100" && h.client.curve == "Gentle")
+    #expect(h.asked.last == "curve line 80:0,95:20,105:100" && h.client.curve == "Gentle")
     h.replies["status"] = "holding 37"
     #expect(h.client.refresh()?.contains("37%") == true)
     h.client.choose(.strong)
@@ -145,17 +151,17 @@ func presetsThatMakeNoSenseAreTheDefaults(saved: String) {
     let h = Helper(), editor = CurveEditor(h.client.presets, h.client), view = editor.view
     view.frame = NSRect(x: 0, y: 0, width: 520, height: 260)
     h.client.follow("Gentle")
-    view.mouseDown(with: event(.leftMouseDown, view.place(80, 20)))
+    view.mouseDown(with: event(.leftMouseDown, view.place(95, 20)))
     #expect(view.selected == 1)
-    view.mouseDragged(with: event(.leftMouseDragged, view.place(75, 35)))
+    view.mouseDragged(with: event(.leftMouseDragged, view.place(90, 35)))
     #expect(h.asked.count == 1 && h.client.presets["Gentle"] == Preset.defaults[0])
-    view.mouseUp(with: event(.leftMouseUp, view.place(75, 35)))
-    #expect(h.asked.last == "curve line 65:0,75:35,90:100" && h.client.presets["Gentle"]?.points[1] == .init(75, 35))
-    view.mouseDown(with: event(.leftMouseDown, view.place(70, 10), 2))
-    view.mouseUp(with: event(.leftMouseUp, view.place(70, 10), 2))
-    #expect(h.asked.last == "curve line 65:0,70:10,75:35,90:100")
+    view.mouseUp(with: event(.leftMouseUp, view.place(90, 35)))
+    #expect(h.asked.last == "curve line 80:0,90:35,105:100" && h.client.presets["Gentle"]?.points[1] == .init(90, 35))
+    view.mouseDown(with: event(.leftMouseDown, view.place(85, 10), 2))
+    view.mouseUp(with: event(.leftMouseUp, view.place(85, 10), 2))
+    #expect(h.asked.last == "curve line 80:0,85:10,90:35,105:100")
     view.removeSelected()
-    #expect(h.asked.last == "curve line 65:0,75:35,90:100")
+    #expect(h.asked.last == "curve line 80:0,90:35,105:100")
     editor.duplicate()
     #expect(editor.name == "Gentle 2" && h.client.curve == "Gentle")
     editor.remove()
@@ -186,10 +192,14 @@ func presetsThatMakeNoSenseAreTheDefaults(saved: String) {
     h.client.pause()
     #expect(h.asked.last == "auto" && h.client.curve == nil)
     h.relaunch()
-    #expect(h.client.curve == "Steps" && h.asked.contains("curve steps 80:70,90:100"))
+    #expect(h.client.curve == "Steps" && h.asked.contains("curve steps 95:70,105:100"))
+    h.client.stays = true
+    #expect(h.asked.last == "curve steps 95:70,105:100 stay")
+    h.relaunch()
+    #expect(h.asked.contains("curve steps 95:70,105:100 stay"))
     h.client.choose(Level(rawValue: 55))
     h.relaunch()
-    #expect(h.client.level?.rawValue == 55 && h.client.curve == nil && h.asked.contains("set 55 boost"))
+    #expect(h.client.level?.rawValue == 55 && h.client.curve == nil && h.asked.contains("set 55 boost stay"))
     h.client.choose(nil)
     h.relaunch()
     #expect(h.client.level == nil && h.client.curve == nil && h.asked.isEmpty)

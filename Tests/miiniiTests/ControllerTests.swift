@@ -76,17 +76,29 @@ private func given(_ f: FakeFans, _ m: FakeMarker, _ c: Controller) -> Bool {
 
 @Test func heatGivesBackAndStaysOffUntilCooled() {
     let (f, m, c) = held()
-    f.temperature = 96
-    c.tick(at: 3); c.tick(at: 3.5)
-    #expect(c.state == .holding(.raised))
-    c.tick(at: 4)
+    f.temperature = 115
+    var now = run(c, 2, 5)
+    #expect(c.state == .holding(.raised))  // not at once: it has to last
+    now = run(c, now, 30)
     #expect(given(f, m, c) && c.reason == .hot)
-    f.temperature = 90
-    c.set(.full, at: 5)
+    f.temperature = 100
+    c.set(.full, at: now + 1)
     #expect(c.state == .auto)
-    f.temperature = 80
-    c.set(.full, at: 6)
+    f.temperature = 90
+    c.set(.full, at: now + 2)
     #expect(c.state == .taking(.full))
+}
+
+@Test func aHotSpotsSpikesDoNotGiveBack() {
+    let (f, _, c) = held()
+    f.temperature = 100
+    var now = run(c, 2, 60)
+    // Half a second in five, far above where it stays.
+    for i in 0..<240 {
+        f.temperature = i % 10 == 0 ? 116 : 100
+        now = run(c, now, 0.5)
+    }
+    #expect(c.state == .holding(.raised) && c.reason == nil)
 }
 
 @Test func anUnreadableTemperatureGivesBack() {
@@ -138,61 +150,115 @@ private func given(_ f: FakeFans, _ m: FakeMarker, _ c: Controller) -> Bool {
 }
 
 @Test func onlyTheKnownRequestsAreTaken() {
-    #expect(Wire.parse("set 40 boost\n") == .set(.raised, .boost))
-    for bad in ["set 9 boost", "set 101 boost", "set -40 boost", "set 40.5 boost", "set", "set 40", "set 40 1", "set 40 boost x", "", "auto x"] { #expect(Wire.parse(bad) == nil) }
+    #expect(Wire.parse("set 40 boost\n") == .set(.raised, .boost) && Wire.parse("set 40 keep") == .set(.raised, .keep))
+    #expect(Wire.parse("set 40 keep stay") == .set(.raised, .keep, stay: true))
+    #expect(Wire.parse("curve line 65:0,90:40 stay") == .curve(slow, stay: true) && Wire.parse("curve line 65:0,90:40") == .curve(slow))
+    for bad in ["set 40 keep never", "set 40 keep stay stay", "curve line 65:0,90:40 stay x", "curve line 65:0,90:40 never", "set 9 boost", "set 101 boost", "set -40 boost", "set 40.5 boost", "set", "set 40", "set 40 1", "set 40 boost x", "", "auto x"] { #expect(Wire.parse(bad) == nil) }
 }
 
 @Test func boostTurnsUpForTheHeatAndDownOnceCalm() {
     let (f, m, c) = held()
     c.set(.raised, .boost, at: 2)
-    f.temperature = 98
-    for i in 0..<3 { c.tick(at: 3 + Double(i) / 2) }
+    f.temperature = 110
+    var now = run(c, 2, 40)
     #expect(c.boosted && c.state == .holding(.raised) && f.targets == [8000, 8000] && m.isSet)
     #expect(Wire.reply(c) == "holding 40 boosted")
-    f.temperature = 90
-    c.tick(at: 5); c.renew(at: 12); c.tick(at: 20)
+    f.temperature = 100
+    now = run(c, now, 30)
     #expect(c.boosted)
     f.temperature = 70
-    c.renew(at: 21); c.tick(at: 21); c.tick(at: 30)
-    #expect(c.boosted)
-    c.tick(at: 31)
+    now = run(c, now, 6)
+    #expect(c.boosted)  // cooled, and not yet for long
+    now = run(c, now, 20)
     #expect(!c.boosted && f.targets == [4400, 4400])
 }
 
 @Test func boostGivesBackWhenItDoesNotHelp() {
     let (f, m, c) = held()
     c.set(.full, .boost, at: 2)
-    f.temperature = 106
-    for i in 0..<3 { c.tick(at: 3 + Double(i) / 2) }
+    f.temperature = 115
+    _ = run(c, 2, 40)
     #expect(given(f, m, c) && c.reason == .hot)
 }
 
-@Test func theFansCanBeTakenWhileHotOnlyToBoost() {
+@Test func keepingTheSpeedGivesBackOnlyAtTheHigherLimit() {
+    let (f, m, c) = held()
+    c.set(.raised, .keep, at: 2)
+    f.temperature = 110
+    var now = run(c, 2, 60)
+    #expect(c.state == .holding(.raised) && !c.boosted && f.targets == [4400, 4400])
+    f.temperature = 115
+    now = run(c, now, 40)
+    #expect(given(f, m, c) && c.reason == .hot)
+}
+
+@Test func stayingKeepsTheFansHoweverHot() {
+    for policy in [HeatPolicy.keep, .boost] {
+        let (f, m, c) = held()
+        c.set(.raised, policy, stay: true, at: 2)
+        f.temperature = 125
+        _ = run(c, 2, 120)
+        #expect(c.state == .holding(.raised) && m.isSet && c.boosted == (policy == .boost))
+    }
+    let (f, m, c) = held()
+    c.set(.raised, .release, stay: true, at: 2)
+    f.temperature = 115
+    _ = run(c, 2, 40)
+    #expect(given(f, m, c) && c.reason == .hot)  // asked to give back all the same
+}
+
+@Test func stayingTakesTheFansAgainAtOnce() {
+    let (f, m, c) = held()
+    c.set(.raised, .keep, at: 2)
+    f.temperature = 115
+    let now = run(c, 2, 40)
+    #expect(given(f, m, c) && c.reason == .hot)
+    c.set(.raised, .keep, at: now)
+    #expect(c.state == .auto)
+    c.set(.raised, .keep, stay: true, at: now)
+    #expect(c.state == .taking(.raised))
+    f.temperature = nil
+    _ = run(c, now, 1)
+    #expect(given(f, m, c) && c.reason == .hot)  // what cannot be read is still given back
+}
+
+@Test func theFansCanBeTakenWhileHotOnlyAtTheHigherLimit() {
     let (f, _, c) = rig()
-    f.temperature = 98
+    f.temperature = 110
     c.set(.full, .release, at: 0)
     #expect(c.state == .auto && c.reason == .hot)
     c.set(.full, .boost, at: 1)
+    #expect(c.state == .taking(.full))
+    c.release()
+    c.set(.full, .keep, at: 2)
     #expect(c.state == .taking(.full))
 }
 
 @Test func thePolicyCanChangeWhileHeld() {
     let (f, m, c) = held()
     c.set(.raised, .boost, at: 2)
-    f.temperature = 98
-    for i in 0..<3 { c.tick(at: 3 + Double(i) / 2) }
-    c.set(.raised, .release, at: 5)
+    f.temperature = 110
+    let now = run(c, 2, 40)
+    #expect(c.boosted)
+    c.set(.raised, .keep, at: now)
     #expect(!c.boosted && f.targets == [4400, 4400])
-    c.tick(at: 5.5)
-    c.tick(at: 6); c.tick(at: 6.5)
+    var later = run(c, now, 1)
+    #expect(c.state == .holding(.raised) && !c.boosted)
+    c.set(.raised, .boost, at: later)
+    later = run(c, later, 1)
+    #expect(c.boosted)
+    c.set(.raised, .release, at: later)
+    #expect(!c.boosted && f.targets == [4400, 4400])
+    _ = run(c, later, 1)
     #expect(given(f, m, c) && c.reason == .hot)
 }
 
 @Test func aBoostThatEndedWritesNothingMore() {
     let (f, m, c) = held()
     c.set(.raised, .boost, at: 2)
-    f.temperature = 98
-    for i in 0..<3 { c.tick(at: 3 + Double(i) / 2) }
+    f.temperature = 110
+    _ = run(c, 2, 40)
+    #expect(c.boosted)
     c.release()
     #expect(given(f, m, c) && !c.boosted)
     f.targets = [0, 0]
@@ -272,7 +338,7 @@ private func given(_ f: FakeFans, _ m: FakeMarker, _ c: Controller) -> Bool {
     for _ in 0..<300 {
         now += Double.random(in: 0...3, using: &random)
         switch Int.random(in: 0..<14, using: &random) {
-        case 0: c.follow(curves.randomElement(using: &random)!, at: now)
+        case 0: c.follow((curves + [slow]).randomElement(using: &random)!, stay: Bool.random(using: &random), at: now)
         case 12: f.speeds = [nil, [0, 0], [nil, 8000]].randomElement(using: &random)!
         case 13 where !f.modes.contains(1) && !f.switchOn:
             // Another program for a moment: none of its fans may be touched.
@@ -280,10 +346,11 @@ private func given(_ f: FakeFans, _ m: FakeMarker, _ c: Controller) -> Bool {
             let wrote = f.unmarkedWrites, state = c.state
             if state == .auto || state == .watching { c.tick(at: now); c.release(); #expect(f.modes == [1, 1] && f.unmarkedWrites == wrote) }
             f.modes = [3, 3]
-        case 1: c.set(Level.presets.randomElement(using: &random)!, HeatPolicy.allCases.randomElement(using: &random)!, at: now)
+        case 1: c.set(Level.presets.randomElement(using: &random)!, HeatPolicy.allCases.randomElement(using: &random)!,
+                      stay: Bool.random(using: &random), at: now)
         case 2: c.renew(at: now)
         case 3: c.release()
-        case 4: f.temperature = [nil, 40, 90, 97, 110].randomElement(using: &random)!
+        case 4: f.temperature = [nil, 40, 90, 97, 110, 116].randomElement(using: &random)!
         case 5: f.stuck.toggle()
         case 6: f.readable.toggle()
         case 7: c.willSleep(); c.release(.sleep)
@@ -317,6 +384,7 @@ private struct SystemLike: RandomNumberGenerator {
 
 private let curves = Preset.defaults.map(\.curve)
 private let line = Curve(.line, [.init(65, 0), .init(80, 20), .init(90, 100)])!
+private let slow = Curve(.line, [.init(65, 0), .init(90, 40)])!
 
 /// Half a second at a time, as the helper ticks, with the request kept up.
 private func run(_ c: Controller, _ from: Double, _ seconds: Double) -> Double {
@@ -369,11 +437,42 @@ private func following(_ curve: Curve = line, _ temperature: Double) -> (FakeFan
     #expect(c.state == .watching && !m.isSet && !f.switchOn)
 }
 
-@Test func heatDoesNotEndACurve() {
+@Test func heatDoesNotEndACurveAtFullSpeed() {
     let (f, _, c, start) = following(line, 85)
     f.temperature = 115
     _ = run(c, start, 120)
     #expect(c.state == .holding(.full) && f.targets == [8000, 8000])
+}
+
+@Test func aCurveBelowFullSpeedIsGivenBackWhenTooHot() {
+    let (f, m, c, start) = following(slow, 85)
+    f.temperature = 110
+    var now = run(c, start, 60)
+    #expect(c.state == .holding(Level(40)) && f.targets == [4400, 4400])
+    f.temperature = 115
+    now = run(c, now, 40)
+    #expect(given(f, m, c) && c.reason == .hot)
+    // Asked again: nothing is taken until it has cooled.
+    c.follow(slow, at: now)
+    now = run(c, now, 30)
+    #expect(c.state == .watching && f.modes == [0, 0] && !m.isSet)
+    f.temperature = 90
+    now = run(c, now, 120)
+    #expect(c.state == .holding(Level(40)))
+}
+
+@Test func aCurveBelowFullSpeedStaysWhenAsked() {
+    let (f, m, c, start) = following(slow, 85)
+    c.follow(slow, stay: true, at: start)
+    f.temperature = 125
+    var now = run(c, start, 120)
+    #expect(c.state == .holding(Level(40)) && m.isSet)
+    c.follow(slow, at: now)
+    now = run(c, now, 1)
+    #expect(given(f, m, c) && c.reason == .hot)
+    c.follow(slow, stay: true, at: now)
+    _ = run(c, now, 10)
+    #expect(c.state == .holding(Level(40)))
 }
 
 @Test func aSpikeHardlyMovesTheFans() {
@@ -502,8 +601,8 @@ private func following(_ curve: Curve = line, _ temperature: Double) -> (FakeFan
     now = run(c, now, 90)
     #expect(c.state == .holding(Level(12)))  // the curve at 74, for the slack
     c.set(.raised, .release, at: now)
-    f.temperature = 96
-    for i in 1...3 { c.tick(at: now + Double(i) / 2) }
+    f.temperature = 115
+    _ = run(c, now, 40)
     #expect(given(f, m, c) && c.reason == .hot)  // a fixed speed's limits are back
 }
 

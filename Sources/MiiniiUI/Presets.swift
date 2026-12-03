@@ -25,7 +25,7 @@ struct Preset: Equatable, Codable {
 
     mutating func setShape(_ new: Curve.Shape) { shape = new }
 
-    /// Only as far as the neighbours allow. The last point stays at full speed.
+    /// Only as far as the neighbours allow.
     mutating func move(_ i: Int, to t: Int, _ p: Int) {
         guard points.indices.contains(i) else { return }
         let last = i == points.count - 1
@@ -33,30 +33,29 @@ struct Preset: Equatable, Codable {
         let high = last ? Curve.temperatures.upperBound : points[i + 1].temperature - 1
         let slow = i == 0 ? 0 : points[i - 1].percent
         points[i].temperature = min(max(t, low), high)
-        points[i].percent = last ? 100 : min(max(p, slow), points[i + 1].percent)
+        points[i].percent = min(max(p, slow), last ? 100 : points[i + 1].percent)
     }
 
     /// The new point's place, or nil where there is no room for one.
     mutating func add(_ t: Int, _ p: Int) -> Int? {
-        guard points.count < Curve.counts.upperBound, Curve.temperatures.contains(t), t < points[points.count - 1].temperature,
+        guard points.count < Curve.counts.upperBound, Curve.temperatures.contains(t),
               !points.contains(where: { $0.temperature == t }) else { return nil }
-        let i = points.firstIndex { $0.temperature > t }!
-        points.insert(Curve.Point(t, points[i].percent), at: i)
+        let i = points.firstIndex { $0.temperature > t } ?? points.count
+        points.insert(Curve.Point(t, points[min(i, points.count - 1)].percent), at: i)
         move(i, to: t, p)
         return i
     }
 
-    /// Not the last one, which is the one at full speed.
     mutating func remove(_ i: Int) -> Bool {
-        guard points.count > Curve.counts.lowerBound, i >= 0, i < points.count - 1 else { return false }
+        guard points.count > Curve.counts.lowerBound, points.indices.contains(i) else { return false }
         points.remove(at: i)
         return true
     }
 
     static let defaults = [
-        Preset("Gentle", Curve(.line, [.init(65, 0), .init(80, 20), .init(90, 100)])!),
-        Preset("Linear", Curve(.line, [.init(65, 0), .init(90, 100)])!),
-        Preset("Steps", Curve(.steps, [.init(80, 70), .init(90, 100)])!),
+        Preset("Gentle", Curve(.line, [.init(80, 0), .init(95, 20), .init(105, 100)])!),
+        Preset("Linear", Curve(.line, [.init(80, 0), .init(105, 100)])!),
+        Preset("Steps", Curve(.steps, [.init(95, 70), .init(105, 100)])!),
     ]
 }
 

@@ -87,7 +87,7 @@ private func helper(_ fake: FakeSMC) -> (Service, MemoryMarker) {
 
 @Test func badRequestsWriteNothing() {
     let fake = FakeSMC.machine(), (service, _) = helper(fake)
-    for line in ["", "set", "set 9 boost", "curve line 65:0,90:50", "curve line 65:0,99:100", "set 100", "F0Tg 0", "auto now", "renew 1"] {
+    for line in ["", "set", "set 9 boost", "curve line 65:50,90:40", "curve line 65:0,111:100", "set 100", "F0Tg 0", "auto now", "renew 1"] {
         #expect(service.handle(line, at: 0) == "invalid")
     }
     #expect(fake.writes.isEmpty)

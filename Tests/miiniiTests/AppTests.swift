@@ -140,7 +140,7 @@ private struct Place {
 
 @MainActor @Test func theFansMenuFollowsTheHelper() throws {
     let h = Helper(), place = try Place()
-    let levels = ["Automatic", "Gentle", "Linear", "Steps", "Edit Curves…", "Raised  40%", "Strong  70%", "Full  100%", "Other…", "When Hot: Full Speed", "When Hot: Give Back to macOS"]
+    let levels = ["Automatic", "Gentle", "Linear", "Steps", "Edit Curves…", "Raised  40%", "Strong  70%", "Full  100%", "Other…", "When Hot: Full Speed", "When Hot: Give Back to macOS", "When Hot: Keep the Speed", "Give Back to macOS When Too Hot"]
     h.running = false
     #expect(titles(h, place).fans == ["The fan helper is not installed", "Install Fan Helper…"])
     try place.install()
@@ -182,6 +182,16 @@ private struct Place {
     try pick("When Hot: Give Back to macOS")
     #expect(state("One Row") == .on && state("10 s") == .on && state("Show Network") == .off && state("Strong  70%") == .on)
     #expect(h.asked.contains("set 70 release") && state("When Hot: Full Speed") == .off)
+    func lastSet() -> String? { h.asked.last { $0.hasPrefix("set") } }
+    var asked = 0, answer = NSApplication.ModalResponse.alertSecondButtonReturn
+    app.alert = { _ in asked += 1; return answer }
+    try pick("Give Back to macOS When Too Hot")
+    #expect(asked == 1 && state("Give Back to macOS When Too Hot") == .on && lastSet() == "set 70 release")
+    answer = .alertFirstButtonReturn
+    try pick("Give Back to macOS When Too Hot")
+    #expect(asked == 2 && state("Give Back to macOS When Too Hot") == .off && lastSet() == "set 70 release stay")
+    try pick("Give Back to macOS When Too Hot")
+    #expect(asked == 2 && state("Give Back to macOS When Too Hot") == .on && lastSet() == "set 70 release")
     try pick("Show Network")
     #expect(state("Show Network") == .on)
     for item in Item.allCases.dropLast() { try pick("Show \(item.title)") }

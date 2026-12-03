@@ -41,6 +41,8 @@ public struct Level: Equatable, Sendable {
 
 /// What to do once it is hot all the same.
 public enum HeatPolicy: String, CaseIterable, Sendable {
+    /// Stay at the speed asked for, and give the fans back only at a higher limit.
+    case keep
     /// Give the fans back to macOS.
     case release
     /// Turn them up all the way, and give them back only at a higher limit.
@@ -75,14 +77,13 @@ public final class Controller {
 
     static let lease = 10.0
     static let takeoverLimit = 20.0
-    static let hot = 95.0
-    /// Where boosting gives up.
-    static let tooHot = 105.0
-    static let cooled = 85.0
+    /// Of the smoothed hottest point. macOS turns the fans up only a little below `hot`.
+    static let hot = 108.0
+    /// Where the fans go back to macOS unless they are all the way up for a curve.
+    public static let tooHot = 112.0
+    static let cooled = 95.0
     /// How long it stays cooled before a boost ends.
     static let calm = 10.0
-    /// A hot spot's reading jumps about; this many in a row count.
-    static let hotReadings = 3
     /// Degrees below a curve's start, and for how long, before the fans go back to macOS.
     static let margin = 5.0
     static let coolFor = 30.0
@@ -97,11 +98,13 @@ public final class Controller {
     private let marker: Marker
     private var renewed = 0.0
     private var began = 0.0
-    private var hotCount = 0
-    private var tooHotCount = 0
+    /// While at a fixed speed.
+    private var warmth = Smoothed()
     private var missed = 0
     private var latched = false
     private var policy = HeatPolicy.release
+    /// Not given back at `tooHot`: asked for, at the user's risk.
+    private var stay = false
     private var calmSince: Double?
     private var asleep = false
     private var curve: Curve?
@@ -121,20 +124,22 @@ public final class Controller {
     /// Whether `tick` has anything to do.
     public var idle: Bool { state == .auto }
 
-    public func set(_ level: Level, _ policy: HeatPolicy = .release, at now: Double) {
+    public func set(_ level: Level, _ policy: HeatPolicy = .release, stay: Bool = false, at now: Double) {
         renewed = now
         // Nothing is held while watching.
         if state == .watching { state = .auto }
-        let followed = curve != nil
+        // A curve's smoothed temperature goes on for the fixed speed's limits.
+        if curve != nil { warmth = Smoothed(follower.smooth, at: now) }
         curve = nil
-        if state != .releasing { self.policy = policy }
+        if state != .releasing {
+            self.policy = policy
+            self.stay = stay
+        }
         switch state {
         case .releasing: return
         case let .holding(old):
-            let calmed = boosted && policy == .release
+            let calmed = boosted && policy != .boost
             if calmed { boosted = false }
-            hotCount = followed ? 0 : hotCount
-            tooHotCount = followed ? 0 : tooHotCount
             guard old != level || calmed else { return }
             state = .holding(level)
             missed = 0
@@ -143,18 +148,20 @@ public final class Controller {
         case .watching: return
         case .auto:
             guard !asleep else { return reason = .sleep }
-            if latched, let t = hardware.temperature, t < Self.cooled { latched = false }
+            if latched, limit == .infinity || hardware.temperature.map({ $0 < Self.cooled }) == true { latched = false }
             guard !latched else { return reason = .hot }
-            guard hardware.temperature.map({ $0 < limit }) == true else { return reason = .hot }
+            guard let t = hardware.temperature, t < limit else { return reason = .hot }
             guard take(level, at: now) else { return }
+            warmth = Smoothed(t, at: now)
             tick(at: now)
         }
     }
 
     /// Follows the curve, holding the fans only while it is warm enough for it.
-    public func follow(_ new: Curve, at now: Double) {
+    public func follow(_ new: Curve, stay: Bool = false, at now: Double) {
         renewed = now
         guard state != .releasing else { return }
+        self.stay = stay
         if state == .auto, asleep { return reason = .sleep }
         guard let t = hardware.temperature else {
             if state == .auto { reason = .blind } else { release(.blind) }
@@ -188,8 +195,7 @@ public final class Controller {
         coolSince = nil
         behindSince = nil
         began = now
-        hotCount = 0
-        tooHotCount = 0
+        warmth = Smoothed()
         missed = 0
         state = .taking(level)
         return true
@@ -221,11 +227,10 @@ public final class Controller {
         if state == .releasing { return stepRelease() }
         if now - renewed > Self.lease { return release(.lease) }
         if let curve { return tick(curve, at: now) }
-        guard let t = hardware.temperature else { return heat() }
-        hotCount = t >= Self.hot ? hotCount + 1 : 0
-        tooHotCount = t >= limit ? tooHotCount + 1 : 0
-        if tooHotCount >= Self.hotReadings { return heat() }
-        if hotCount >= Self.hotReadings, policy == .boost, !boosted {
+        guard let reading = hardware.temperature else { return heat() }
+        let t = warmth.feed(reading, at: now)
+        if t >= limit { return heat() }
+        if t >= Self.hot, policy == .boost, !boosted {
             boosted = true
             if case let .holding(level) = state { writeTargets(level) }
         }
@@ -241,16 +246,22 @@ public final class Controller {
         }
     }
 
-    /// A curve is at full speed by the time it is hot. Giving the fans back then would only slow them.
+    /// A curve that is at full speed by the time it is too hot is not given back for heat, which would only slow
+    /// the fans. One that ends below is, as a fixed speed is.
     private func tick(_ curve: Curve, at now: Double) {
         guard let t = hardware.temperature else { return release(.blind) }
         follower.feed(t, curve, at: now)
         let smooth = follower.smooth ?? t
         let level = Level(Int(follower.percent.rounded()))
+        let givesBack = !curve.full && !stay
+        if givesBack {
+            if latched, smooth < Self.cooled { latched = false }
+            if smooth >= Self.tooHot, state != .watching { return heat() }
+        }
         switch state {
         case .auto, .releasing: break
         case .watching:
-            guard !asleep, smooth >= curve.start else { return }
+            guard !asleep, smooth >= curve.start, !givesBack || !latched && smooth < Self.tooHot else { return }
             guard take(level, at: now) else {
                 self.curve = nil
                 state = .auto
@@ -296,7 +307,7 @@ public final class Controller {
         }
     }
 
-    private var limit: Double { policy == .boost ? Self.tooHot : Self.hot }
+    private var limit: Double { policy == .release ? Self.hot : stay ? .infinity : Self.tooHot }
 
     private func heat() {
         latched = true
