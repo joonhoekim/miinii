@@ -22,16 +22,19 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let fans: FanClient
     private let installer: HelperInstaller
     private lazy var editor = CurveEditor(fans.presets, fans)
+    let awake: KeepAwake
 
     public override convenience init() {
         self.init(defaults: .standard, fans: FanClient(), installer: HelperInstaller(), login: MainLoginItem.current())
     }
 
-    init(defaults: UserDefaults, fans: FanClient, installer: HelperInstaller, login: (any LoginItem)? = nil) {
+    init(defaults: UserDefaults, fans: FanClient, installer: HelperInstaller, login: (any LoginItem)? = nil,
+         awake: KeepAwake? = nil) {
         self.login = login
         self.defaults = defaults
         self.fans = fans
         self.installer = installer
+        self.awake = awake ?? KeepAwake(defaults: defaults)
     }
 
     private var period: Int {
@@ -101,7 +104,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func screensChanged() { render() }
     @objc private func screensSlept() { asleep = true; schedule() }
-    @objc private func screensWoke() { asleep = false; schedule() }
+    @objc private func screensWoke() { asleep = false; awake.expire(); schedule() }
 
     // MARK: Menu
 
@@ -188,6 +191,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         interval.submenu = choices
         menu.addItem(.separator())
         addFans(to: menu)
+        addAwake(to: menu)
         addLogin(to: menu)
         menu.addItem(withTitle: "Quit miinii", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
     }
@@ -347,7 +351,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return self.alert(alert) == .alertFirstButtonReturn
     }
 
-    public func applicationWillTerminate(_ notification: Notification) { fans.pause() }
+    public func applicationWillTerminate(_ notification: Notification) { fans.pause(); awake.stop() }
 
     @objc private func openMonitor() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "/System/Applications/Utilities/Activity Monitor.app"))

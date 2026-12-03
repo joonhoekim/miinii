@@ -3,7 +3,7 @@
 English · [한국어](README.ko.md)
 
 CPU load and temperature, memory, SSD and network in **one small framed item** of the macOS menu bar, for screens where there is
-little room for it. It can also turn the fans up.
+little room for it. It can also turn the fans up and keep the screen on.
 
 <img src="docs/grid.png" width="268" alt="Two rows with icons: CPU and temperature, memory and SSD, network up and down">
 
@@ -50,6 +50,14 @@ While it is hidden, opening the app again shows a window with its menu.
 - **Memory**: app memory, wired and compressed, as Activity Monitor's Memory Used.
 - **SSD**: as Finder counts it. What macOS can purge on demand is free.
 - **Network**: all physical interfaces (`en*`), in bits a second.
+
+## Keep Screen On
+
+Keep Screen On in the menu keeps the display from turning off while the Mac is idle, for an hour, three hours, as many minutes
+as you type, or until you turn it off. The Mac does not sleep by itself meanwhile, and as the display stays on, the screen is not
+locked for it turning off. Locking, sleeping or closing the lid by hand works as before.
+
+It ends when miinii quits, however it quits. It needs no privileges.
 
 ## Fans
 
