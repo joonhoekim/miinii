@@ -19,6 +19,8 @@ final class KeepAwake {
     private var timer: Timer?
     /// When it ends; nil while it is held until turned off.
     private(set) var until: Date?
+    /// After it is taken or let go, also by itself.
+    var changed: @MainActor () -> Void = {}
 
     init(defaults: UserDefaults, take: @escaping Take = KeepAwake.assert,
          release: @escaping @MainActor (IOPMAssertionID) -> Void = { IOPMAssertionRelease($0) }, now: @escaping @MainActor () -> Date = Date.init) {
@@ -30,8 +32,11 @@ final class KeepAwake {
 
     var on: Bool {
         expire()
-        return held != nil
+        return holding
     }
+
+    /// Without looking at the clock, for drawing: what ends is let go by the timer, or on waking.
+    var holding: Bool { held != nil }
 
     /// The minutes last typed, for the next time.
     var lastMinutes: Int {
@@ -45,9 +50,10 @@ final class KeepAwake {
         let minutes = minutes.map { min(max($0, Self.minutes.lowerBound), Self.minutes.upperBound) }
         // The new one first, so that the display may not sleep in between.
         guard let next = take(minutes.map { $0 * 60 }) else { return false }
-        stop()
+        letGo()
         held = next
         until = minutes.map { now().addingTimeInterval(TimeInterval($0 * 60)) }
+        defer { changed() }
         if let until {
             let timer = Timer(fire: until, interval: 0, repeats: false) { [weak self] _ in
                 MainActor.assumeIsolated { self?.expire() }
@@ -60,11 +66,19 @@ final class KeepAwake {
     }
 
     func stop() {
+        if letGo() { changed() }
+    }
+
+    /// Whether anything was held.
+    @discardableResult
+    private func letGo() -> Bool {
         timer?.invalidate()
         timer = nil
-        if let held { release(held) }
-        held = nil
+        guard let held else { return false }
+        release(held)
+        self.held = nil
         until = nil
+        return true
     }
 
     /// Also on waking: neither the timer nor the assertion's own timeout may count the time asleep.

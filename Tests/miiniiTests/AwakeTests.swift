@@ -32,6 +32,23 @@ import Testing
     }, now: { [unowned self] in clock })
 }
 
+@MainActor @Test func everyChangeIsToldOnce() {
+    let p = Power()
+    var told = 0
+    p.awake.changed = { told += 1 }
+    p.awake.stop()
+    #expect(told == 0, "nothing was held")
+    p.awake.keep(minutes: 60)
+    p.awake.keep(minutes: 180)
+    #expect(told == 2 && p.awake.holding)
+    p.clock += 3 * 3600
+    p.awake.expire()
+    #expect(told == 3 && !p.awake.holding)
+    p.refuse = true
+    p.awake.keep(minutes: 60)
+    #expect(told == 3)
+}
+
 @MainActor @Test func forMinutesItEndsByItselfAlsoWhereTheAppDoesNot() {
     let p = Power()
     #expect(p.awake.keep(minutes: 60))

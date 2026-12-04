@@ -57,7 +57,7 @@ helper를 함께 지운다.
 켜 둘 수 있다. 그동안 Mac은 저절로 잠들지 않고, 화면이 꺼지지 않으므로 화면이 꺼져서 잠기는 일도 없다. 직접 잠그거나
 잠자기를 고르거나 뚜껑을 닫으면 전과 같이 된다.
 
-miinii가 어떻게 끝나든 끝나면 함께 꺼진다. 권한은 필요 없다.
+켜져 있는 동안은 아이템 끝에 커피잔이 보인다. miinii가 어떻게 끝나든 끝나면 함께 꺼진다. 권한은 필요 없다.
 
 ## 팬
 
@@ -122,7 +122,7 @@ Full Speed, Keep the Speed는 아무리 뜨거워도 팬을 잡고 있고, macOS
     swift test              # root가 필요 없고 팬을 건드리지 않는다
     scripts/coverage.sh
     miinii --print          # 지금 읽은 값
-    miinii --render out.png # 그린 모습 (--style, --bar)
+    miinii --render out.png # 그린 모습 (--style, --bar, --awake)
 
 | | |
 | --- | --- |

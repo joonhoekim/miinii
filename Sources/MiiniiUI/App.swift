@@ -16,7 +16,7 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var alert: @MainActor (NSAlert) -> NSApplication.ModalResponse = { NSApp.activate(); return $0.runModal() }
     private var statusItem: NSStatusItem?
     private var timer: Timer?
-    private var shown: (cells: [Cell], style: Style, height: CGFloat, scale: CGFloat)?
+    private var shown: (cells: [Cell], style: Style, height: CGFloat, scale: CGFloat, awake: Bool)?
     private var sample = Sample()
     private var asleep = false
     private let fans: FanClient
@@ -35,6 +35,8 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         self.fans = fans
         self.installer = installer
         self.awake = awake ?? KeepAwake(defaults: defaults)
+        super.init()
+        self.awake.changed = { [weak self] in self?.render() }
     }
 
     private var period: Int {
@@ -62,7 +64,6 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         center.addObserver(self, selector: #selector(screensWoke), name: NSWorkspace.screensDidWakeNotification, object: nil)
         NotificationCenter.default.addObserver(
             self, selector: #selector(screensChanged), name: NSApplication.didChangeScreenParametersNotification, object: nil)
-        statusItem.button?.setAccessibilityLabel("miinii")
         tick()
         schedule()
         fans.resume()
@@ -93,10 +94,11 @@ public final class App: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let style = self.style
         let now = (cells: cells(sample, showing: Set(Item.allCases).subtracting(hidden)), style: style,
                    height: Drawing.height(bar: bar, style: style),
-                   scale: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2)
+                   scale: NSScreen.screens.map(\.backingScaleFactor).max() ?? 2, awake: awake.holding)
         if let shown, shown == now { return }
         shown = now
-        let image = Drawing.image(now.cells, style: style, height: now.height, scale: now.scale)
+        let image = Drawing.image(now.cells, style: style, height: now.height, scale: now.scale, awake: now.awake)
+        statusItem.button?.setAccessibilityLabel(now.awake ? "miinii, keeping the screen on" : "miinii")
         statusItem.button?.imageScaling = .scaleNone
         statusItem.button?.image = image
         if statusItem.length != image.size.width { statusItem.length = image.size.width }

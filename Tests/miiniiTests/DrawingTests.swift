@@ -26,10 +26,11 @@ private func boxes(_ elements: [Drawing.Element], _ height: CGFloat) -> [NSRect]
 }
 
 @Test(arguments: Style.allCases, [22.0, 24, 25, 28]) func nothingOverlapsOrLeavesTheFrame(style: Style, height: CGFloat) {
-    for items in choices {
+    for items in choices { for awake in [false, true] {
         for percent in [0.0, 7, 99, 100] {
             for rate in [nil, 0, 5_900_000, 124_000_000_000] as [Double?] {
-                let (elements, width) = Drawing.layout(columns(cells(sample(percent, rate: rate), showing: items), style), style, height)
+                let (elements, width) = Drawing.layout(columns(cells(sample(percent, rate: rate), showing: items), style), style, height,
+                                                       awake: awake)
                 let all = boxes(elements, height)
                 let frame = NSRect(x: 1, y: 1, width: width - 2, height: height - 2)
                 for (i, box) in all.enumerated() {
@@ -43,7 +44,20 @@ private func boxes(_ elements: [Drawing.Element], _ height: CGFloat) -> [NSRect]
                 }
             }
         }
+    } }
+}
+
+@Test(arguments: Style.allCases, [22.0, 28]) func theCupComesLastAndOnlyWhenAwake(style: Style, height: CGFloat) {
+    let all = columns(cells(sample(42), showing: Set(Item.allCases)), style)
+    let (plain, narrow) = Drawing.layout(all, style, height)
+    let (elements, wide) = Drawing.layout(all, style, height, awake: true)
+    #expect(!plain.contains { if case .mark(.awake, _, _, _) = $0 { true } else { false } })
+    guard case let .mark(.awake, x, middle, side) = elements.last, case .rule = elements[elements.count - 2] else {
+        Issue.record("\(elements.suffix(2))")
+        return
     }
+    #expect(middle == height / 2 && side >= 11 && side <= height - 8)
+    #expect(wide - narrow < 22 && x + side < wide)
 }
 
 @Test(arguments: Style.allCases) func theFrameKeepsItsWidthAsValuesChange(style: Style) {

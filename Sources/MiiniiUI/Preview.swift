@@ -11,13 +11,14 @@ public enum Preview {
 
     /// The frame with sample values, light on dark, as a PNG.
     @MainActor
-    public static func png(style name: String?, bar: Double?) -> (size: NSSize, data: Data)? {
+    public static func png(style name: String?, bar: Double?, awake: Bool = false) -> (size: NSSize, data: Data)? {
         let sample = Sample(cpu: 12, temperature: 47, memoryUsed: 43, memoryTotal: 100, diskFree: 43, diskTotal: 100,
                             down: 5_900_000, up: 42_500)
         let style = name.flatMap(Style.init) ?? .grid
         let scale: CGFloat = 4
         let image = Drawing.image(cells(sample, showing: Set(Item.allCases)), style: style,
-                                  height: Drawing.height(bar: bar ?? 38, style: style), scale: scale)
+                                  height: Drawing.height(bar: bar ?? 38, style: style), scale: scale,
+                                  awake: awake)
         let pixels = NSSize(width: image.size.width * scale, height: image.size.height * scale)
         guard let bitmap = NSBitmapImageRep(
             bitmapDataPlanes: nil, pixelsWide: Int(pixels.width), pixelsHigh: Int(pixels.height), bitsPerSample: 8,

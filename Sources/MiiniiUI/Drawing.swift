@@ -16,8 +16,9 @@ enum Drawing {
     }
 
     /// Drawn once into a bitmap: the menu bar draws the image more than once for each change.
-    static func image(_ cells: [Cell], style: Style, height: CGFloat, scale: CGFloat) -> NSImage {
-        let (elements, width) = layout(columns(cells, style), style, height)
+    /// Awake, a cup at the end says that the screen is kept on.
+    static func image(_ cells: [Cell], style: Style, height: CGFloat, scale: CGFloat, awake: Bool = false) -> NSImage {
+        let (elements, width) = layout(columns(cells, style), style, height, awake: awake)
         let size = NSSize(width: ceil(width), height: height)
         let image = NSImage(size: size)
         image.isTemplate = true
@@ -44,7 +45,7 @@ enum Drawing {
         style == .row ? 22 : min(28, max(22, (bar - 8).rounded(.down)))
     }
 
-    static func layout(_ columns: [[Cell]], _ style: Style, _ height: CGFloat) -> ([Element], CGFloat) {
+    static func layout(_ columns: [[Cell]], _ style: Style, _ height: CGFloat, awake: Bool = false) -> ([Element], CGFloat) {
         // 8.5 pt in a 22 pt frame, 10 pt in a 28 pt one.
         let small = font(8.5 + (height - 22) / 4)
         let pitch = (height - 4) / 2
@@ -95,6 +96,13 @@ enum Drawing {
                 x += width
             }
         }
+        if awake {
+            let side = style == .row ? 11 : min(13, height - 9)
+            elements.append(.rule(x: x + (between - 1) / 2))
+            x += between
+            elements.append(.mark(.awake, x: x, middle: height / 2, side: side))
+            x += side
+        }
         return (elements, x + pad)
     }
 
@@ -133,7 +141,7 @@ enum Drawing {
         case .temperature: "TMP"
         case .memory: "RAM"
         case .disk: "SSD"
-        case .up, .down: ""
+        case .up, .down, .awake: ""
         }
     }
 
@@ -197,6 +205,20 @@ enum Drawing {
             path.appendArc(withCenter: NSPoint(x: 7, y: 10.3), radius: 2.8, startAngle: -50, endAngle: 230)
             path.close()
             NSBezierPath(ovalIn: NSRect(x: 5.7, y: 9, width: 2.6, height: 2.6)).fill()
+        case .awake:
+            path.move(to: NSPoint(x: 1.6, y: 5.4))
+            path.line(to: NSPoint(x: 1.6, y: 9.2))
+            path.curve(to: NSPoint(x: 5.2, y: 12.8), controlPoint1: NSPoint(x: 1.6, y: 11.4), controlPoint2: NSPoint(x: 3.2, y: 12.8))
+            path.line(to: NSPoint(x: 6, y: 12.8))
+            path.curve(to: NSPoint(x: 9.6, y: 9.2), controlPoint1: NSPoint(x: 8, y: 12.8), controlPoint2: NSPoint(x: 9.6, y: 11.4))
+            path.line(to: NSPoint(x: 9.6, y: 5.4))
+            path.close()
+            path.move(to: NSPoint(x: 9.6, y: 6.2))
+            path.curve(to: NSPoint(x: 9.6, y: 10), controlPoint1: NSPoint(x: 13.4, y: 6.2), controlPoint2: NSPoint(x: 13.4, y: 10))
+            for at: CGFloat in [4, 7.2] {
+                path.move(to: NSPoint(x: at, y: 3.4))
+                path.curve(to: NSPoint(x: at, y: 0.8), controlPoint1: NSPoint(x: at - 1, y: 2.5), controlPoint2: NSPoint(x: at + 1, y: 1.7))
+            }
         case .up, .down:
             let (tip, tail): (CGFloat, CGFloat) = mark == .up ? (2, 12) : (12, 2)
             let wing: CGFloat = mark == .up ? 6 : 8

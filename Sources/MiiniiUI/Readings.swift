@@ -14,7 +14,7 @@ enum Item: String, CaseIterable {
     }
 }
 
-enum Mark { case cpu, temperature, memory, disk, up, down }
+enum Mark { case cpu, temperature, memory, disk, up, down, awake }
 
 /// One value. Equal cells draw the same, so nothing is redrawn.
 struct Cell: Equatable {

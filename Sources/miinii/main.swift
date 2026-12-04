@@ -9,7 +9,8 @@ func value(_ flag: String) -> String? {
 if arguments.contains("--print") {
     print(Preview.read())
 } else if let path = value("--render") {
-    guard let (size, data) = Preview.png(style: value("--style"), bar: value("--bar").flatMap(Double.init)) else { exit(1) }
+    guard let (size, data) = Preview.png(style: value("--style"), bar: value("--bar").flatMap(Double.init),
+                                               awake: arguments.contains("--awake")) else { exit(1) }
     try data.write(to: URL(fileURLWithPath: path))
     print("\(Int(size.width)) x \(Int(size.height)) pt")
 } else {

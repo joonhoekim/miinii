@@ -57,7 +57,7 @@ Keep Screen On in the menu keeps the display from turning off while the Mac is i
 as you type, or until you turn it off. The Mac does not sleep by itself meanwhile, and as the display stays on, the screen is not
 locked for it turning off. Locking, sleeping or closing the lid by hand works as before.
 
-It ends when miinii quits, however it quits. It needs no privileges.
+While it is on, a cup at the end of the item says so. It ends when miinii quits, however it quits. It needs no privileges.
 
 ## Fans
 
@@ -126,7 +126,7 @@ user at the console: a share of the range, or a curve that rises. No speeds or k
     swift test              # needs no root, and does not touch the fans
     scripts/coverage.sh
     miinii --print          # what is read now
-    miinii --render out.png # the item, drawn (--style, --bar)
+    miinii --render out.png # the item, drawn (--style, --bar, --awake)
 
 | | |
 | --- | --- |
